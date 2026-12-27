@@ -10,7 +10,7 @@
 > 
 > **1.实现安装包整体的优化，最后切实稳定安全地实现基础的功能，尽量不再走官方的渠道并实现在各种WIN系统上都能适配。（✅️）**
 > 
-> 求三连，点赞也行啊[B站](www.bilibili.com/video/BV1gSSczaEuV)&[抖音](www.douyin.com/user/self?modal_id=7723614336782060840)
+> 求三连，点赞也行啊[B站](https://www.bilibili.com/video/BV1gSSczaEuV)&[抖音](https://www.douyin.com/user/self?modal_id=7723614336782060840)
 > 
 > **2.修改官方的皮肤编辑器（v6.6.0.0166），使其拥有更现代化的界面，方便创作者更方便地创作。（待完成）**
 > 
