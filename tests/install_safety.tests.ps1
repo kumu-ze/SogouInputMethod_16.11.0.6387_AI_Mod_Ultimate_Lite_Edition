@@ -57,6 +57,30 @@ try {
     Check ((Invoke-SgCore $null @{Op='Version'}) -eq '0.3.0') 'native worker protocol handshake'
     $ver='16.11.0.6387'
     $target=Join-Path $scratch 'SogouInput'
+    $legacyDir=Join-Path $scratch 'SogouLite.Rust'
+    [void][IO.Directory]::CreateDirectory($legacyDir)
+    $legacyPath=Join-Path $legacyDir 'state-v1.json'
+    Check ($null -eq (Get-SgLegacyRust)) 'no prototype record'
+    $prior=@{owner=('a'*64); installed='V16'; pending=$null}
+    foreach($v in 'V16','V11'){
+        $prior.installed=$v
+        Set-ContentText $legacyPath (ConvertTo-Json -InputObject $prior)
+        $seen=Get-SgLegacyRust
+        $expected=if($v -eq 'V16'){'16.11.0.6387'}else{'11.0.0.4909'}
+        Check ($seen.Version -eq $expected -and $seen.Kind -eq 'LegacyRust' -and $seen.Reason -match '卸载') "previous $v prototype recognized"
+        Expect-Error {New-SgTransaction $target $ver} 'SogouLite-Rust-x64'
+    }
+    $prior.installed=$null
+    $prior.pending=@{target='V16'}
+    Set-ContentText $legacyPath (ConvertTo-Json -InputObject $prior)
+    Expect-Error {New-SgTransaction $target $ver} '恢复中断'
+    Set-ContentText $legacyPath '{"invalid":true}'
+    Expect-Error {New-SgTransaction $target $ver} '无法核实'
+    Check (![IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))) 'pending or invalid prototype state blocks before writing'
+    $prior.pending=$null
+    Set-ContentText $legacyPath (ConvertTo-Json -InputObject $prior)
+    Check ($null -eq (Get-SgLegacyRust)) 'empty prototype record after uninstall does not block R4'
+
     $pairs=@(foreach($i in 1..3){
         $from=Join-Path $scratch "$i.source"
         $to=Join-Path $scratch "$i.dest"

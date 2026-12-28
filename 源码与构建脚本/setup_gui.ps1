@@ -396,7 +396,7 @@ function Get-EntryPaths([switch]$Refresh) {
     $root=if($d.ok){$d.dest}else{$DefDest}
     $seen=$script:sgProbe
     if($Refresh -or !$seen){$seen=Get-SgInstallState $root $VER}
-    if(!$seen.Version -or !$seen.Dir){return $null}
+    if($seen.Kind -eq 'LegacyRust' -or !$seen.Version -or !$seen.Dir){return $null}
     try{
         $dest=Get-SgKnownDirectory $seen.Dir
         $dir=Assert-SgPlainPath (Join-Path $dest $seen.Version)
@@ -526,6 +526,13 @@ function Get-SgInstallState([string]$Target,[string]$Version) {
     try {
         $dir=Get-SgKnownDirectory $Target
         $state.Dir=$dir
+        $legacy=Get-SgLegacyRust
+        if($legacy){
+            $state.Kind=$legacy.Kind
+            $state.Version=$legacy.Version
+            $state.Reason=$legacy.Reason
+            return $state
+        }
         $versions=@()
         $dirs=@()
         $mod=$false
@@ -1018,7 +1025,7 @@ function Update-EntryButtons {
     $block=''
     if(!$d.ok){$block=$d.why}
     elseif($kind -eq 'OtherMod' -and $seen.Version -notin '11.0.0.4909','16.11.0.6387'){$block='该版本未验证，请先用原版卸载程序卸载。'}
-    elseif($kind -eq 'Ambiguous'){$block=$seen.Reason}
+    elseif($kind -in 'Ambiguous','LegacyRust'){$block=$seen.Reason}
     elseif($kind -in 'Same','Official','OtherMod' -and $d.dest -ne $seen.Dir){$block='请点击「重新检测」回到已登记的安装位置。'}
     $stale=if($kind -in 'Same','Trace','None' -and $script:runtimeWarning){$script:runtimeWarning}else{''}
     if(!$block -and $stale -and $script:phase -eq 'reboot'){$block=$stale}
@@ -1030,6 +1037,7 @@ function Update-EntryButtons {
         'Official' {"已装官方版  $seenShort"}
         'Same' {"已装精简版  $seenShort"}
         'OtherMod' {"已装精简版  $seenShort"}
+        'LegacyRust' {"旧版 Rust 安装记录  $seenShort"}
         'Ambiguous' {"来源待核实  $seenShort"}
         'Trace' {'仅检测到历史记录'}
         default {if($e){"已找到  $short"}else{'未检测到已安装的搜狗输入法'}}
@@ -1071,7 +1079,7 @@ function Update-EntryButtons {
     if(!$canPurge -or $script:lastPurgeTarget -ne $purgeTarget){$chkPurge.Checked=$false}
     $script:lastPurgeTarget=$purgeTarget
     $chkPurge.Enabled=[bool]$canPurge
-    Set-SgAction $btnRemove $(if($kind -in 'Same','Official','OtherMod','Ambiguous'){''}else{'未找到可卸载的搜狗版本。'})
+    Set-SgAction $btnRemove $(if($kind -eq 'LegacyRust'){$seen.Reason}elseif($kind -in 'Same','Official','OtherMod','Ambiguous'){''}else{'未找到可卸载的搜狗版本。'})
     Set-SgAction $btnUndo $(if($missingCore){$block}elseif(!$pendingInstall){'未发现中断的安装。'})
     Set-SgAction $btnSkins $(if($IsFull){''}else{$entryWhy})
     $toolsHint.Text=if($block){$block}elseif($kind -eq 'Official'){"已识别官方版。转换时会隔离推广、升级器和已知模型，保留用户数据。"}elseif(!$e){'安装后可打开设置和试打。灰色项目可点击查看启用方法。'}elseif($IsFull -and ($handReason -or $cloudReason)){'云组件可点「恢复联网」补回。添加手写请勾选后重新安装。'}else{'可打开设置检查候选和外观，或在上方直接试打。'}
@@ -1291,7 +1299,7 @@ function Start-SgNetworkJob([bool]$Online){
         $work=[hashtable]::Synchronized(@{Online=$Online;Label=$caption;Verified=$false;Partial=$false;CanRestore=($IsFull -and $VER -eq $entry.version)})
         $pipe=[PowerShell]::Create()
         $code=''
-        foreach($name in 'Assert-SgLocalFile','Assert-SgPlainPath','Get-SgKnownDirectory','Test-SgSignedCore','Get-SgInstallState','Get-SgFileDigest','Read-Blob','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
+        foreach($name in 'Assert-SgLocalFile','Get-SgStateRoot','Get-SgLegacyRust','Assert-SgPlainPath','Get-SgKnownDirectory','Test-SgSignedCore','Get-SgInstallState','Get-SgFileDigest','Read-Blob','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
             $code+='function '+$name+' {'+[Environment]::NewLine+(Get-Command $name -CommandType Function -ErrorAction Stop).Definition+[Environment]::NewLine+'}'+[Environment]::NewLine
         }
         [void]$pipe.AddScript($code).AddStatement().AddCommand('Invoke-SgNetworkWorker').AddArgument($work).AddArgument($entry.dest).AddArgument($entry.version).AddArgument($Online).AddArgument($exePath).AddArgument($Embedded).AddArgument($script:Root)
@@ -1496,6 +1504,7 @@ function Invoke-SgRemoveInstalled {
     $title='卸载未完成'
     try{
         $current=Get-SgInstallState (Find-ExistingSogouDir) $VER
+        if($current.Kind -eq 'LegacyRust'){throw $current.Reason}
         if($current.Kind -notin 'Same','OtherMod' -or $current.Version -notin '11.0.0.4909','16.11.0.6387'){
             if($current.Kind -in 'Official','Ambiguous','OtherMod'){
                 $status.Text="已请求打开系统卸载页，请选择搜狗输入法 $($current.Version) 并确认卸载。"

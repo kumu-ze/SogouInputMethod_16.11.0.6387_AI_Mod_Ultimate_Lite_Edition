@@ -29,6 +29,32 @@ function Get-SgDigest([string]$Path) {
     finally { $hash.Dispose(); $file.Dispose() }
 }
 
+# 0.2 was a separate installer. Its record can block a conversion, never authorize it.
+function Get-SgLegacyRust {
+    $ProgramFiles=Split-Path -Parent (Get-SgStateRoot)
+    $file=Assert-SgLocalFile (Join-Path $ProgramFiles 'SogouLite.Rust\state-v1.json')
+    try { $raw=[IO.File]::ReadAllText($file) }
+    catch [IO.FileNotFoundException] { return }
+    catch [IO.DirectoryNotFoundException] { return }
+    try {
+        $record=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        if (!$record -or $record -is [array] -or $record.owner -isnot [string] -or $record.owner -notmatch '^[0-9a-f]{64}$' -or
+            !$record.PSObject.Properties['installed'] -or !$record.PSObject.Properties['pending']) { throw 'invalid' }
+        if ($null -ne $record.installed -and $record.installed -isnot [string]) { throw 'invalid version' }
+        $version=switch($record.installed){
+            'V11' { '11.0.0.4909' }
+            'V16' { '16.11.0.6387' }
+            default { if ($null -ne $record.installed) { throw 'unknown version' } }
+        }
+    } catch { throw '旧版 Rust 安装记录无法核实。请保留记录并用原安装器检查。' }
+    if ($null -ne $record.pending) {
+        $reason='旧版操作未完成。请先用 SogouLite-Rust-x64.exe 恢复中断，再重新检测。'
+    } elseif ($version) {
+        $reason='请用 SogouLite-Rust-x64.exe 选择「安装与维护」→「卸载」，重启后再安装。'
+    } else { return }
+    return [pscustomobject]@{Kind='LegacyRust';Version=$version;Reason=$reason}
+}
+
 function Assert-SgQueueClear {
     $key = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction Stop
     try {
@@ -113,6 +139,8 @@ function Invoke-SgCore($Tx,[hashtable]$Action) {
 function New-SgTransaction([string]$Target, [string]$Version) {
     $ErrorActionPreference = 'Stop'
     $dir = Assert-SgLocalFile $Target
+    $legacy=Get-SgLegacyRust
+    if($legacy){throw $legacy.Reason}
     Assert-SgQueueClear
     $root = Assert-SgLocalFile (Get-SgStateRoot)
     $id = [guid]::NewGuid().ToString('N')

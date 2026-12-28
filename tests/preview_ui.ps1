@@ -146,6 +146,10 @@ function Test-Ui([string]$v,[string]$variant) {
         Set-Working $false
         if(!$foot.Visible -or $script:busy){throw 'Maintenance return'}
         $tabInstall.PerformClick()
+        $script:sgProbe=[pscustomobject]@{Kind='LegacyRust';Dir=$DefDest;Version=$VER;Reason='请用 SogouLite-Rust-x64.exe 选择「安装与维护」→「卸载」，重启后再安装。'}
+        Update-EntryButtons
+        if($btnGo.Enabled -or $btnRemove.Enabled -or $btnRepair.Enabled -or $state.Text -notmatch '旧版 Rust' -or $installNote.Text -notmatch 'SogouLite-Rust'){throw 'Prototype guidance'}
+        Save-View "$id-legacy"
         $script:sgProbe=[pscustomobject]@{Kind='Ambiguous';Dir=$DefDest;Version='';Reason='检测到多个安装位置，请先核对。'}
         Update-EntryButtons
         if($btnGo.Enabled -or !$script:disabledMap[$btnGo].Visible -or $installNote.Text -ne $script:sgProbe.Reason){throw 'Blocked setup'}
