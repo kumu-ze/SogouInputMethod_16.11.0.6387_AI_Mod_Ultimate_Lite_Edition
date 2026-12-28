@@ -51,6 +51,7 @@ function Get-SgCefManifest {
 function Remove-SgDataTree([string]$Root){
     $ErrorActionPreference='Stop'
     $rootPath=Get-SgLocalPath $Root
+    if([IO.Path]::GetFileName($rootPath) -notin 'SogouPY','SogouPY.users','SogouPenSgim','SogouCloudLite','SogouInput','Skins','AllSkin','UserData'){throw '拒绝清理非搜狗数据目录。'}
     if(![IO.Directory]::Exists($rootPath)){return}
     $stack=New-Object 'System.Collections.Generic.Stack[string]'
     $dirs=New-Object 'System.Collections.Generic.Stack[string]'
@@ -148,6 +149,7 @@ function Get-SgRemovalRoot([string]$Requested,[string]$Version){
 function Remove-SgRecordedFiles([string]$Target,[string]$Version,[switch]$CheckOnly){
     $ErrorActionPreference='Stop'
     $dir=Get-SgLocalPath $Target
+    if([IO.Path]::GetFileName($dir) -ne 'SogouInput' -or $Version -notin '11.0.0.4909','16.11.0.6387'){throw '只允许清理已登记版本的 SogouInput 专用目录。'}
     $file=Get-SgLocalPath (Join-Path $dir 'SGAI-files.json')
     if(![IO.File]::Exists($file)){Write-Warning '没有找到文件清单，保留程序目录，请自行核对。';return}
     $record=[IO.File]::ReadAllText($file)|ConvertFrom-Json
@@ -183,10 +185,14 @@ function Remove-SgMenuLinks([string]$Target,[string]$Version){
     $sm=Join-Path ([Environment]::GetFolderPath('CommonStartMenu')) 'Programs\搜狗输入法'
     if(![IO.Directory]::Exists($sm)){return}
     $shell=New-Object -ComObject WScript.Shell
-    foreach($name in '设置.lnk','登录云同步.lnk','手写输入.lnk'){
+    foreach($name in '设置.lnk','登录云同步.lnk','手写输入.lnk','搜狗富输入 · 颜文字与符号.lnk'){
         $path=Get-SgLocalPath (Join-Path $sm $name)
         if(![IO.File]::Exists($path)){continue}
         $to=$shell.CreateShortcut($path).TargetPath
+        if($name -eq '搜狗富输入 · 颜文字与符号.lnk'){
+            if($to -eq "$Target\$Version\RichInput\SgDaily.html"){[IO.File]::Delete($path)}
+            continue
+        }
         if($to -in @("$Target\$Version\SGMyInput.exe","$Target\$Version\SGTool.exe","$Target\Components\HandInput\1.1.0.3449\handinput.exe")){[IO.File]::Delete($path)}
     }
     try{[IO.Directory]::Delete($sm,$false)}catch{}
@@ -395,21 +401,43 @@ foreach ($k in $keys) {
     catch{Write-Warning ('登记项未清理 '+$k+' '+$_.Exception.Message)}
 }
 
-# 4a. .ssf 关联：仅当仍指向本安装目录时才删（不误删后来真装的官方版的关联）
-try {
-    $ssfCmd = (Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\SogouSkinFile\Shell\Open\Command' -ErrorAction SilentlyContinue).'(default)'
-    $ours = $false
-    foreach ($d in $instDirs) { if ($ssfCmd -and ($ssfCmd -match [regex]::Escape($d))) { $ours = $true } }
-    if ($ours) {
-        Remove-Item 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\SogouSkinFile' -Recurse -Force -ErrorAction SilentlyContinue
-        $assoc='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.ssf'
-        if((Get-ItemProperty -LiteralPath $assoc -ErrorAction SilentlyContinue).'(default)' -eq 'SogouSkinFile'){
-            Remove-ItemProperty -LiteralPath $assoc -Name '(default)' -ErrorAction Stop
+# Only detach the current version's exact commands, leaving unrelated defaults and verbs intact.
+function Clear-SgDefault([string]$Path,[string]$Expected){
+    $hive=if($Path.StartsWith('Registry::HKEY_CURRENT_USER\')){[Microsoft.Win32.Registry]::CurrentUser}else{[Microsoft.Win32.Registry]::LocalMachine}
+    $key=$hive.OpenSubKey($Path.Substring($Path.IndexOf('\')+1),$true)
+    if($key){try{if($key.GetValue('') -eq $Expected){$key.DeleteValue('',$false)}}finally{$key.Dispose()}}
+}
+function Remove-SgFormats([string]$Tool){
+    foreach($pair in @(
+        @{Ext='.scel';Id='SogouCellDict';Args='--appid=scdreg -add "%1"'},
+        @{Ext='.ssf';Id='SogouSkinFile';Args='--appid=skinreg -install "%1" -q -nonotify'}
+    )){
+        foreach($scope in 'HKEY_CURRENT_USER','HKEY_LOCAL_MACHINE'){
+            $root="Registry::$scope\Software\Classes"
+            $base="$root\$($pair.Id)"
+            $open="$base\Shell\Open\Command"
+            $key=Get-Item -LiteralPath $open -ErrorAction SilentlyContinue
+            if(!$key -or $key.GetValue('') -ne ('"'+$Tool+'" '+$pair.Args)){continue}
+            try{
+                $key=Get-Item -LiteralPath $open -ErrorAction Stop
+                if($key.GetValue('') -ne ('"'+$Tool+'" '+$pair.Args)){continue}
+                Clear-SgDefault $open ('"'+$Tool+'" '+$pair.Args)
+                if($scope -eq 'HKEY_LOCAL_MACHINE'){
+                    $ext="$root\$($pair.Ext)"
+                    $k=Get-Item -LiteralPath $ext -ErrorAction SilentlyContinue
+                    if($k -and $k.GetValue('') -eq $pair.Id){Clear-SgDefault $ext $pair.Id}
+                    $icon=Get-Item -LiteralPath "$base\DefaultIcon" -ErrorAction SilentlyContinue
+                    if($icon -and $icon.GetValue('') -in @(('"'+$Tool+'",-128'), ('"'+$Tool+'",-264'))){Clear-SgDefault "$base\DefaultIcon" $icon.GetValue('')}
+                }
+            }catch{Write-Warning ('文件关联未清理 '+$pair.Ext+' '+$_.Exception.Message)}
         }
-        Write-Host '  .ssf 皮肤文件关联已移除'
     }
-} catch { Write-Warning ('皮肤关联未完整清理 '+$_.Exception.Message) }
-
+}
+Remove-SgFormats (Join-Path $sgDir "$sgVersion\SGTool.exe")
+try{
+    if(!('SgAssocNotify' -as [type])){Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices; public class SgAssocNotify{[DllImport("shell32.dll")]public static extern void SHChangeNotify(int a,int b,IntPtr c,IntPtr d);}' -ErrorAction Stop}
+    [SgAssocNotify]::SHChangeNotify(0x8000000,0,[intptr]::Zero,[intptr]::Zero)
+}catch{Write-Warning '请重新打开资源管理器刷新文件关联。'}
 # 4b. 经典 IMM32 布局（ImmInstallIME 注册的 E0xx0804）：按 ImeFile 匹配删，
 #     再清 HKCU/HKLM Preload 与 Substitutes 里对它的引用
 try {

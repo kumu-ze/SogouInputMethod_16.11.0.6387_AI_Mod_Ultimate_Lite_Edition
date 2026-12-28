@@ -71,6 +71,7 @@ function Get-SgRemovalRoot([string]$Requested,[string]$Version){
 function Remove-SgRecordedFiles([string]$Target,[string]$Version){
     $ErrorActionPreference='Stop'
     $dir=Get-SgLocalPath $Target
+    if([IO.Path]::GetFileName($dir) -ne 'SogouInput' -or $Version -notin '11.0.0.4909','16.11.0.6387'){throw '只允许清理已登记版本的 SogouInput 专用目录。'}
     $file=Get-SgLocalPath (Join-Path $dir 'SGAI-files.json')
     if(![IO.File]::Exists($file)){Write-Warning '没有找到文件清单，保留程序目录，请自行核对。';return}
     $record=[IO.File]::ReadAllText($file)|ConvertFrom-Json
@@ -105,10 +106,14 @@ function Remove-SgMenuLinks([string]$Target,[string]$Version){
     $sm=Join-Path ([Environment]::GetFolderPath('CommonStartMenu')) 'Programs\搜狗输入法'
     if(![IO.Directory]::Exists($sm)){return}
     $shell=New-Object -ComObject WScript.Shell
-    foreach($name in '设置.lnk','登录云同步.lnk','手写输入.lnk'){
+    foreach($name in '设置.lnk','登录云同步.lnk','手写输入.lnk','搜狗富输入 · 颜文字与符号.lnk'){
         $path=Get-SgLocalPath (Join-Path $sm $name)
         if(![IO.File]::Exists($path)){continue}
         $to=$shell.CreateShortcut($path).TargetPath
+        if($name -eq '搜狗富输入 · 颜文字与符号.lnk'){
+            if($to -eq "$Target\$Version\RichInput\SgDaily.html"){[IO.File]::Delete($path)}
+            continue
+        }
         if($to -in @("$Target\$Version\SGMyInput.exe","$Target\$Version\SGTool.exe","$Target\Components\HandInput\1.1.0.3449\handinput.exe")){[IO.File]::Delete($path)}
     }
     try{[IO.Directory]::Delete($sm,$false)}catch{}
@@ -269,14 +274,43 @@ $keys = @(
 foreach ($k in $keys) {
     if (Test-Path $k) { Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue }
 }
-# .ssf 关联：仅当仍指向本安装目录时才删
-try {
-    $ssfCmd = (Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\SogouSkinFile\Shell\Open\Command' -ErrorAction SilentlyContinue).'(default)'
-    if ($ssfCmd -and ($ssfCmd -match [regex]::Escape($InstallDir))) {
-        Remove-Item 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\SogouSkinFile' -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.ssf' -Force -ErrorAction SilentlyContinue
+# Only detach the current version's exact commands, leaving unrelated defaults and verbs intact.
+function Clear-SgDefault([string]$Path,[string]$Expected){
+    $hive=if($Path.StartsWith('Registry::HKEY_CURRENT_USER\')){[Microsoft.Win32.Registry]::CurrentUser}else{[Microsoft.Win32.Registry]::LocalMachine}
+    $key=$hive.OpenSubKey($Path.Substring($Path.IndexOf('\')+1),$true)
+    if($key){try{if($key.GetValue('') -eq $Expected){$key.DeleteValue('',$false)}}finally{$key.Dispose()}}
+}
+function Remove-SgFormats([string]$Tool){
+    foreach($pair in @(
+        @{Ext='.scel';Id='SogouCellDict';Args='--appid=scdreg -add "%1"'},
+        @{Ext='.ssf';Id='SogouSkinFile';Args='--appid=skinreg -install "%1" -q -nonotify'}
+    )){
+        foreach($scope in 'HKEY_CURRENT_USER','HKEY_LOCAL_MACHINE'){
+            $root="Registry::$scope\Software\Classes"
+            $base="$root\$($pair.Id)"
+            $open="$base\Shell\Open\Command"
+            $key=Get-Item -LiteralPath $open -ErrorAction SilentlyContinue
+            if(!$key -or $key.GetValue('') -ne ('"'+$Tool+'" '+$pair.Args)){continue}
+            try{
+                $key=Get-Item -LiteralPath $open -ErrorAction Stop
+                if($key.GetValue('') -ne ('"'+$Tool+'" '+$pair.Args)){continue}
+                Clear-SgDefault $open ('"'+$Tool+'" '+$pair.Args)
+                if($scope -eq 'HKEY_LOCAL_MACHINE'){
+                    $ext="$root\$($pair.Ext)"
+                    $k=Get-Item -LiteralPath $ext -ErrorAction SilentlyContinue
+                    if($k -and $k.GetValue('') -eq $pair.Id){Clear-SgDefault $ext $pair.Id}
+                    $icon=Get-Item -LiteralPath "$base\DefaultIcon" -ErrorAction SilentlyContinue
+                    if($icon -and $icon.GetValue('') -in @(('"'+$Tool+'",-128'), ('"'+$Tool+'",-264'))){Clear-SgDefault "$base\DefaultIcon" $icon.GetValue('')}
+                }
+            }catch{Write-Warning ('文件关联未清理 '+$pair.Ext+' '+$_.Exception.Message)}
+        }
     }
-} catch { }
+}
+Remove-SgFormats (Join-Path $sgDir "$sgVersion\SGTool.exe")
+try{
+    if(!('SgAssocNotify' -as [type])){Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices; public class SgAssocNotify{[DllImport("shell32.dll")]public static extern void SHChangeNotify(int a,int b,IntPtr c,IntPtr d);}' -ErrorAction Stop}
+    [SgAssocNotify]::SHChangeNotify(0x8000000,0,[intptr]::Zero,[intptr]::Zero)
+}catch{Write-Warning '请重新打开资源管理器刷新文件关联。'}
 # 经典键盘布局（ImmInstallIME 注册的）：按 ImeFile 匹配删 + 清 Preload/Substitutes 引用
 try {
     $layoutsRoot = 'Registry::HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Keyboard Layouts'

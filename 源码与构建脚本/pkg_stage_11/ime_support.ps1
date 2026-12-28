@@ -1,4 +1,21 @@
-﻿function Assert-SogouImeFiles([string]$BaseDir) {
+﻿function Set-SgDailyShortcut([string]$Menu,[string]$TargetRoot,[string]$Version,[bool]$Selected){
+    $link=Join-Path $Menu '搜狗富输入 · 颜文字与符号.lnk'
+    $page=Join-Path $TargetRoot "$Version\RichInput\SgDaily.html"
+    $ws=New-Object -ComObject WScript.Shell
+    if([IO.File]::Exists($link)){
+        if(([IO.File]::GetAttributes($link) -band [IO.FileAttributes]::ReparsePoint) -or $ws.CreateShortcut($link).TargetPath -notin @("$TargetRoot\16.11.0.6387\RichInput\SgDaily.html","$TargetRoot\11.0.0.4909\RichInput\SgDaily.html")){return}
+        if(!$Selected){[IO.File]::Delete($link);return}
+    }
+    if(!$Selected){return}
+    if(![IO.File]::Exists($page)){throw '富输入离线页未安装。'}
+    $sc=$ws.CreateShortcut($link)
+    $sc.TargetPath=$page
+    $sc.WorkingDirectory=[IO.Path]::GetDirectoryName($page)
+    $sc.IconLocation=(Join-Path $TargetRoot "$Version\SGKaomoji.exe")+',0'
+    $sc.Description='默认短语、颜文字和日常符号。点击复制，无需导入。'
+    $sc.Save()
+}
+function Assert-SogouImeFiles([string]$BaseDir) {
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or -not [Environment]::Is64BitProcess) {
         throw '本安装包适用于 x64 Windows，请使用 64 位安装向导。'
     }
@@ -374,6 +391,17 @@ function Set-SgUpdateIni([string]$File,[string[]]$Keys,[switch]$Create){
         return $true
     }finally{if([IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
 }
+function Set-SgEmptyPlaceholder([string]$File){
+    $ErrorActionPreference='Stop'
+    Assert-SgUpdatePath $File
+    if(![IO.File]::Exists($File)){
+        [IO.File]::Open($File,'CreateNew','Write','None').Dispose()
+    }
+    $info=Get-Item -LiteralPath $File -Force
+    if($info.PSIsContainer -or $info.Length -ne 0){throw "发现未迁移的非空文件，已保留。$File"}
+    if(!$info.IsReadOnly){$info.IsReadOnly=$true;$info.Refresh()}
+    if(!$info.IsReadOnly -or $info.Length -ne 0){throw "占位复核失败。$File"}
+}
 function Protect-SgUpdates([string]$Target,[string]$Version){
     $ErrorActionPreference='Stop'
     if($Version -notin '11.0.0.4909','16.11.0.6387'){throw '更新保护版本不匹配。'}
@@ -386,15 +414,7 @@ function Protect-SgUpdates([string]$Target,[string]$Version){
     foreach($rel in "$Version\PinyinUp.exe","$Version\SGDownload.exe",'SogouExe\SogouSvc.exe','SogouExe\HWSignatureEx.dll'){
         try{
             $file=Join-Path $base $rel
-            Assert-SgUpdatePath $file
-            if(![IO.File]::Exists($file)){
-                $stub=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-                $stub.Dispose()
-            }
-            $item=Get-Item -LiteralPath $file -Force
-            if($item.Length -ne 0){throw '非空文件已保留'}
-            if(!$item.IsReadOnly){$item.IsReadOnly=$true;$item.Refresh()}
-            if(!$item.IsReadOnly -or $item.Length -ne 0){throw '占位复核失败'}
+            Set-SgEmptyPlaceholder $file
         }catch{$problems+="请检查 $rel，已有文件会保留"}
     }
     try{
@@ -602,3 +622,4 @@ function Save-SgFileRecord([string]$Target,[string]$Version,$Items,[string[]]$Ex
     [IO.File]::WriteAllText($tmp,($data|ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($true))
     Move-Item -LiteralPath $tmp -Destination $out -Force -ErrorAction Stop
 }
+

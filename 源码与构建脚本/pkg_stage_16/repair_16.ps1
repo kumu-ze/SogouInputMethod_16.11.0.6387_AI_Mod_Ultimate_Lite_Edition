@@ -15,7 +15,7 @@ function Get-RepairPairs {
 function Get-RepairHash([string]$File) {
     return (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash
 }
-function Get-RepairSources([string]$Package,[string]$CompanionDir,[string]$Scratch) {
+function Get-RepairSources([string]$Package) {
     $ErrorActionPreference='Stop'
     Assert-SogouImeFiles $Package
     $map = Get-RepairPairs
@@ -25,30 +25,6 @@ function Get-RepairSources([string]$Package,[string]$CompanionDir,[string]$Scrat
         $files[$key] = [pscustomobject]@{ Source=$path; Hash=(Get-RepairHash $path) }
     }
     $origin = '内置 16.11 文件'
-    try {
-        $official = Get-ChildItem -LiteralPath $CompanionDir -Filter '*.exe' -File |
-            Where-Object { $_.Length -eq 224784904 -and (Get-RepairHash $_.FullName) -eq 'DD07708DE02883DC155CCCB7BC61F44BD9BDAD635BC7AE87930B7F804891D743' } |
-            Select-Object -First 1
-        if ($official) {
-            $arc = Join-Path $Scratch 'official.exe'
-            [void][IO.Directory]::CreateDirectory($Scratch)
-            [IO.File]::Copy($official.FullName,$arc)
-            if ((Get-RepairHash $arc) -ne 'DD07708DE02883DC155CCCB7BC61F44BD9BDAD635BC7AE87930B7F804891D743') {throw '官方包读取期间已变化'}
-            $tool = Join-Path $Package 'RepairTools\7z.exe'
-            $selection = @($map.Values)
-            $outDir = Join-Path $Scratch 'core'
-            $result = & $tool x $arc ('-o'+$outDir) -y -bso0 -bsp0 @selection 2>&1
-            if ($LASTEXITCODE -ne 0) { throw "解压返回 $LASTEXITCODE" }
-            $checked = @{}
-            foreach ($key in $map.Keys) {
-                $src = Join-Path $outDir $map[$key]
-                if ((Get-RepairHash $src) -ne $files[$key].Hash) { throw "文件与 16.11 不符 $key" }
-                $checked[$key] = $src
-            }
-            foreach ($key in $map.Keys) { $files[$key].Source = $checked[$key] }
-            $origin = '同目录官方 16.11 · '+$official.Name
-        } else { Log '同目录未找到匹配的官方 16.11，使用内置文件。' }
-    } catch { Log ('官方包不可用，改用内置文件。'+$_.Exception.Message) }
     foreach ($n in 'SogouImeBroker.exe','SogouWin10Setup.exe') {
         $files['SysWOW64\IME\SogouPY\'+$n] = $files['System32\IME\SogouPY\'+$n]
     }
@@ -159,22 +135,15 @@ function Repair-InputProfile([string]$Package,[string]$Dest) {
     }
     Log '已核对语言列表和两种位数的输入服务。'
 }
-function Invoke-SogouRepair([string]$Package,[string]$Dest,[string]$CompanionDir) {
+function Invoke-SogouRepair([string]$Package,[string]$Dest) {
     $ErrorActionPreference='Stop'
     if(!(Test-Path -LiteralPath (Join-Path $Dest '16.11.0.6387') -PathType Container)){throw '所选位置没有 16.11.0.6387。请先选择原安装目录或点击开始安装。'}
     $current=Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\SogouInput' -ErrorAction SilentlyContinue
     if($current.Version -and $current.Version -ne '16.11.0.6387'){throw '本机登记了其他版本。为避免混装，请使用对应版本的安装包。'}
     if($current.'(default)' -and $current.'(default)'.TrimEnd('\') -ne $Dest.TrimEnd('\')){throw '请将安装目录改为当前搜狗所在位置后重试。'}
     $id=[guid]::NewGuid().ToString('N')
-    $scratch=Join-Path $env:TEMP ('SG16Repair_'+$id)
     $backup=Join-Path $env:ProgramData ('SGAIInstall\Repair\'+$id)
-    try{
-        $plan=Get-RepairSources $Package $CompanionDir $scratch
-        Restore-RepairFiles $plan $Dest $env:SystemRoot $backup
-        Repair-InputProfile $Package $Dest
-    }finally{
-        if([IO.Directory]::Exists($scratch) -and [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($scratch)) -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') -and [IO.Path]::GetFileName($scratch) -eq ('SG16Repair_'+$id)){
-            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
+    $plan=Get-RepairSources $Package
+    Restore-RepairFiles $plan $Dest $env:SystemRoot $backup
+    Repair-InputProfile $Package $Dest
 }

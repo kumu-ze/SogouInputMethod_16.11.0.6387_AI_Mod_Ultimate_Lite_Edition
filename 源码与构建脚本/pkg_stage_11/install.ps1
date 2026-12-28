@@ -17,7 +17,26 @@ $ErrorActionPreference = 'Continue'
 $CN_TITLE = '搜狗输入法11.0_AI魔改精简版'
 $CN_MAGIC = ''
 $VER = '11.0.0.4909'
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+function Get-SgExpanded([string]$Path) {
+    $abs=[IO.Path]::GetFullPath($Path)
+    if(!$abs.Contains('~')){return $abs}
+    if(!('SgR4LongPath' -as [type])){
+        Add-Type -TypeDefinition 'using System.Text; using System.Runtime.InteropServices; public static class SgR4LongPath { [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] public static extern uint GetLongPathName(string path, StringBuilder buffer, uint size); }' -ErrorAction Stop
+    }
+    $buf=[Text.StringBuilder]::new(32768)
+    $n=[SgR4LongPath]::GetLongPathName($abs,$buf,32768)
+    if(!$n -or $n -ge 32768){throw "[路径] 无法展开本地目录 $abs。请检查临时目录是否存在且可读。"}
+    return $buf.ToString()
+}
+function Get-SgRelative([string]$BasePath,[string]$FilePath) {
+    $prefix=(Get-SgExpanded $BasePath).TrimEnd('\')+'\'
+    $full=Get-SgExpanded $FilePath
+    if(!$full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $full.Length -le $prefix.Length){
+        throw "[路径] 枚举结果超出来源目录。来源 $prefix，文件 $full。已停止，请保存日志。"
+    }
+    return $full.Substring($prefix.Length)
+}
+$Root = Get-SgExpanded (Split-Path -Parent $MyInvocation.MyCommand.Path)
 
 # ---- 0. 载荷检查 ----
 $SrcProgram = Join-Path $Root 'ProgramFiles'
@@ -164,13 +183,13 @@ Install-SogouRuntime $Root $VER $env:ProgramData $env:USERPROFILE
 Write-Host '[2a] 官方残留清场与防更新加固...'
 $manifest = New-Object 'System.Collections.Generic.HashSet[string]'
 Get-ChildItem $SrcProgram -Recurse -File | ForEach-Object {
-    [void]$manifest.Add($_.FullName.Substring($SrcProgram.Length + 1).ToLower())
+    [void]$manifest.Add((Get-SgRelative $SrcProgram $_.FullName).ToLower())
 }
 if ($wantCloud) {
     $sd = Join-Path $Root 'Cloud'
     if (Test-Path $sd) {
         Get-ChildItem $sd -Recurse -File | ForEach-Object {
-            [void]$manifest.Add(($VER + '\' + $_.FullName.Substring($sd.Length + 1)).ToLower())
+            [void]$manifest.Add(($VER + '\' + (Get-SgRelative $sd $_.FullName)).ToLower())
         }
     }
 }
@@ -178,7 +197,7 @@ if ($wantOpt) {
     $sd = Join-Path $Root 'Optional'
     if (Test-Path $sd) {
         Get-ChildItem $sd -Recurse -File | ForEach-Object {
-            [void]$manifest.Add(($VER + '\' + $_.FullName.Substring($sd.Length + 1)).ToLower())
+            [void]$manifest.Add(($VER + '\' + (Get-SgRelative $sd $_.FullName)).ToLower())
         }
     }
 }
@@ -244,18 +263,9 @@ foreach ($ph in @((Join-Path $Dest "$VER\PinyinUp.exe"),
                   (Join-Path $Dest "$VER\SGDownload.exe"),
                   (Join-Path $Dest 'SogouExe\SogouSvc.exe'),
                   (Join-Path $Dest 'SogouExe\HWSignatureEx.dll'))) {
-    $phDone = $false
-    foreach ($attempt in 1..3) {
-        try {
-            $pd = Split-Path $ph
-            if (-not (Test-Path $pd)) { New-Item -ItemType Directory -Force -Path $pd | Out-Null }
-            if (Test-Path $ph) { attrib -r $ph 2>$null; Remove-Item -LiteralPath $ph -Force -ErrorAction Stop }
-            [IO.File]::WriteAllBytes($ph, @())
-            Set-ItemProperty -LiteralPath $ph -Name IsReadOnly -Value $true
-            $phDone = $true; break
-        } catch { if ($attempt -lt 3) { Start-Sleep -Milliseconds 500 } }
-    }
-    if (-not $phDone) { Write-Host ('  [提示] 占位失败（重启后重跑）：' + $ph) -ForegroundColor Yellow }
+    Assert-SgUpdatePath $ph
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($ph))
+    Set-SgEmptyPlaceholder $ph
 }
 Write-Host '  更新程序与守护进程路径已放置只读占位（防重建）'
 
@@ -265,7 +275,7 @@ foreach($part in 'ProgramFiles','Cloud','Optional','HandInput'){
     $from=Join-Path $Root $part
     $to=if($part -eq 'ProgramFiles'){$Dest}elseif($part -eq 'HandInput'){Join-Path $Dest 'Components\HandInput'}else{Join-Path $Dest $VER}
     foreach($item in Get-ChildItem -LiteralPath $from -File -Recurse -ErrorAction Stop){
-        $owned+=[pscustomobject]@{Src=$item.FullName;Dst=(Join-Path $to $item.FullName.Substring($from.Length+1))}
+        $owned+=[pscustomobject]@{Src=$item.FullName;Dst=(Join-Path $to (Get-SgRelative $from $item.FullName))}
     }
 }
 foreach($n in 'apply_reg.ps1','uninstall.ps1','undo_install.ps1'){
@@ -461,6 +471,7 @@ if (Test-Path $sgSet) {
 }
 
 Set-SogouHandShortcut $smDir $Dest $useHand
+Set-SgDailyShortcut $smDir $Dest $VER $wantOpt
 
 # ---- 7. 登记输入法：语言列表 + 默认输入法 + 普通权限重启 ctfmon ----
 Write-Host '[7/8] 激活输入法...'
