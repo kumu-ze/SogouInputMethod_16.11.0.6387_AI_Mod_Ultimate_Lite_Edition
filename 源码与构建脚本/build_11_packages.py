@@ -266,7 +266,7 @@ def stage(with_cloud_opt, scratch=None):
         for f in os.listdir(STAGE11):
             if f.lower().endswith(('.ps1', '.txt', '.exe', '.dat')):
                 shutil.copyfile(os.path.join(STAGE11, f), os.path.join(pkg, f))
-    for name in ('ime_support.ps1', 'network_cache.ps1', 'cloud_maintenance.ps1', 'cloud_inventory.json'):
+    for name in ('install.ps1', 'install_safety.ps1', 'ime_support.ps1', 'network_cache.ps1', 'cloud_maintenance.ps1', 'cloud_inventory.json'):
         copy_to(os.path.join(HERE, 'shared', name), pkg, name)
     copy_to(other_uninstall(), pkg, 'uninstall_other.ps1')
     print('组装：core %d / cloud %d / opt %d / 删 %d' %
@@ -332,7 +332,7 @@ def check_content(pkg, with_cloud_opt):
             'SysWOW64/IME/SogouPY/SogouWin10Setup.exe',
             'ProgramFiles/SogouExe/SogouExe.exe']
     need += ['ProgramFiles/%s/%s' % (VER,n) for n in CORE_REQUIRED]
-    need += ['ime_support.ps1', REPAIR, 'apply_reg.ps1', 'install.ps1', 'undo_install.ps1', 'network_cache.ps1']
+    need += ['install_safety.ps1', 'ime_support.ps1', REPAIR, 'apply_reg.ps1', 'install.ps1', 'undo_install.ps1', 'network_cache.ps1']
     if any(f.startswith('RepairTools/') for f in want):
         raise ValueError('R4 已移除官包修复工具')
     if with_cloud_opt:

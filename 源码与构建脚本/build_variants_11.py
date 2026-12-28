@@ -21,6 +21,10 @@ CONF = {
 }
 
 text = io.open(SRC, encoding='utf-8-sig').read()
+with io.open(os.path.join(HERE, 'shared', 'install_safety.ps1'), encoding='utf-8-sig') as safety:
+    if text.count('# INSERT_INSTALL_SAFETY') != 1:
+        raise ValueError('安装事务模块插入点不正确')
+    text = text.replace('# INSERT_INSTALL_SAFETY', safety.read())
 # Offline preview and cleanup do not unpack any program binaries.
 tools = []
 for rel in ('shared/ime_support.ps1','shared/cloud_maintenance.ps1','shared/network_cache.ps1'):
