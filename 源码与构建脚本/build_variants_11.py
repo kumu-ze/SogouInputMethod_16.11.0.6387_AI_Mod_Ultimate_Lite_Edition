@@ -23,10 +23,10 @@ CONF = {
 text = io.open(SRC, encoding='utf-8-sig').read()
 # Offline preview and cleanup do not unpack any program binaries.
 tools = []
-for rel in ('pkg_stage_11/ime_support.ps1','cloud_maintenance.ps1','pkg_stage_11/network_cache.ps1'):
+for rel in ('shared/ime_support.ps1','shared/cloud_maintenance.ps1','shared/network_cache.ps1'):
     with open(os.path.join(HERE,rel),encoding='utf-8-sig') as module:
         tools.append(module.read())
-with open(os.path.join(HERE,'cloud_inventory.json'),encoding='utf-8') as inventory:
+with open(os.path.join(HERE,'shared/cloud_inventory.json'),encoding='utf-8') as inventory:
     tools.append("$script:SgCloudInventory=@'\n"+inventory.read()+"\n'@")
 marker='        # INSERT_CLOUD_TOOLS'
 assert text.count(marker)==1

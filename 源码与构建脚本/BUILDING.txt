@@ -20,7 +20,7 @@ python -I -B .\源码与构建脚本\verify_r4.py .\build_tmp\R4\11.0.7z .\build
 
 - build_tmp\base11\ 放 11.0.0.4909 官方解包树，保留版本目录、$PLUGINSDIR、$SYSDIR 和 SogouExe。
 - build_tmp\dual\sogou_pinyin_guanwang16.11.exe 放 16.11.0.6387 原包，build_tmp\dual\base16\ 放对应解包树。若解包器将 $SYSDIR 命名为 $SYSTEM，请在构建副本中改回 $SYSDIR。保留 $PLUGINSDIR 中明确标注位数的 IME 文件。
-- 16.11 使用 build_tmp\pack\pkg\DictSeed\sgim_gd_em_ext.bin。可加组件版还需要 build_tmp\pack\pkg\CEFRuntime\。联网组件摘要见 cloud_inventory.json。
+- 16.11 使用 build_tmp\pack\pkg\DictSeed\sgim_gd_em_ext.bin。可加组件版还需要 build_tmp\pack\pkg\CEFRuntime\。联网组件摘要见 shared/cloud_inventory.json。
 - 两个可加组件版都需要手写组件。优先使用根目录 Optional.zip 中的 HandInput\1.1.0.3449。没有该 ZIP 时可使用 build_tmp\dual\base16\$Var16\HandInput_1.1.0.3449.scpf。后一种输入取自 16.11 官包，跳过 install.ini 并将 handinput.png 命名为 icon.png。两种输入均校验固定摘要。
 - 两个版本都需要 pkg_stage_11 和 pkg_stage_16。修改任一 uninstall.ps1 后，按工作树中 UTF-8 BOM、CRLF 的实际字节计算 SHA-256，同步更新两份 setup_gui 模板的 Get-SgRemoveScript。
 
@@ -32,4 +32,4 @@ python -B .\源码与构建脚本\build_11_packages.py --output .\dist
 
 仅构建无组件版时，在 build_11_packages.py 或 build_16_packages.py 后加入 lite。不要启用 Python -O。构建结束由 7zr 和系统 tar 双解逐文件核对。16.11 仅在打包副本内改动两份 SogouPY.ime 的菜单指向，原厂签名失效。发布前在隔离系统的 32 位和 64 位窗口分别测试右键全局设置、切换和选词上屏。
 
-无版本后缀的旧向导、pkg_stage 和 patch_menu_native.py 属于历史实现，R4 不调用。
+共用模块位于 shared。旧版工具已移至 archive/legacy，构建不使用归档目录。

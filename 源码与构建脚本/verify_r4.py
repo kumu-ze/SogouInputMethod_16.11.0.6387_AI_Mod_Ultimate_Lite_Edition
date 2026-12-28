@@ -52,10 +52,10 @@ def verify_payload(path, version, variant):
     stage = HERE / f"pkg_stage_{version}"
     expected = {"pkg/" + p.name: p for p in stage.glob("*.ps1")}
     expected["pkg/uninstall_other.ps1"] = HERE / f"pkg_stage_{other}/uninstall.ps1"
-    for name in ("cloud_inventory.json", "cloud_maintenance.ps1"):
-        expected["pkg/" + name] = HERE / name
+    for name in ("cloud_inventory.json", "cloud_maintenance.ps1", "ime_support.ps1", "network_cache.ps1"):
+        expected["pkg/" + name] = HERE / "shared" / name
     if variant == "full":
-        expected["pkg/Optional/RichInput/SgDaily.html"] = HERE / "SgDaily.html"
+        expected["pkg/Optional/RichInput/SgDaily.html"] = HERE / "shared" / "SgDaily.html"
     for name, stream in members(path):
         if name.startswith("pkg/RepairTools/"):
             raise ValueError(f"发现旧版修复工具 {name}")

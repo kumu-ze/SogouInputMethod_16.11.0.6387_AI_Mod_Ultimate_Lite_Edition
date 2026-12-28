@@ -24,6 +24,8 @@
 **圣诞版展示，很漂亮吧，智乃可爱捏~**
 
 ## 一、怎么安装
+
+请使用对应版本安装器内置的「卸载」。旧版独立卸载工具已封存，不能用于维护 R4。
 本来要powershell安装的，但是那也太麻烦了，我就搞成exe的了，下载好后像正常安装点两下就好了[去release下载](https://github.com/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition/releases/)
 
 要不要先卸载原来的官方的？其实都可以，广告等等的来源其实主要是联网后才有的，因为最新的魔改版提供了“断网并清理”，所以只要你安装完后点了这个
@@ -59,7 +61,7 @@
 
 - [R4 构建与核对说明](源码与构建脚本/BUILDING.txt) · [构建源码](源码与构建脚本/) · [发行包对照脚本](源码与构建脚本/verify_r4.py)
 - 这里的安装向导模板与维护脚本来自 [R4 发行包](https://github.com/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition/releases/tag/R4_%E4%BF%AEbug%E5%90%84%E7%A7%8Dbug%EF%BC%8C%E5%88%A0%E9%99%A4%E4%B8%80%E4%BA%9B%E6%8C%89%E9%92%AE%EF%BC%8C%E9%87%8D%E5%86%99%E4%BA%86%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E)。Python 打包流程沿用仓库原有工程，并按发行包内容做了适配。
-- [故障自查](搜狗输入法相关的报告/搜狗输入法构造与故障自查.md) · [结构与维护](搜狗输入法相关的报告/搜狗输入法结构与维护复盘.md) · [官方安装行为](搜狗输入法相关的报告/官方16.11安装行为剖析报告.md) · [发布审计](搜狗输入法相关的报告/通用项目发布前审计清单.md)
+- [故障自查](docs/reports/搜狗输入法构造与故障自查.md) · [结构与维护](docs/reports/搜狗输入法结构与维护复盘.md) · [官方安装行为](docs/reports/官方16.11安装行为剖析报告.md) · [发布审计](docs/reports/通用项目发布前审计清单.md)
 
 ---
 

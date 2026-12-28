@@ -251,7 +251,7 @@ def stage(with_cloud_opt, scratch=None):
                 raise ValueError('云运行库来源发生变化：' + arc)
             copy_to(path, pkg, arc)
         stage_hand_input(pkg)
-        copy_to(os.path.join(HERE, 'SgDaily.html'), pkg, 'Optional/RichInput/SgDaily.html')
+        copy_to(os.path.join(HERE, 'shared', 'SgDaily.html'), pkg, 'Optional/RichInput/SgDaily.html')
     # 系统 IME
     for src, arc in IME_MAP:
         assert os.path.isfile(src), '缺系统 IME：' + src
@@ -266,8 +266,8 @@ def stage(with_cloud_opt, scratch=None):
         for f in os.listdir(STAGE11):
             if f.lower().endswith(('.ps1', '.txt', '.exe', '.dat')):
                 shutil.copyfile(os.path.join(STAGE11, f), os.path.join(pkg, f))
-    for name in ('cloud_maintenance.ps1','cloud_inventory.json'):
-        copy_to(os.path.join(HERE,name),pkg,name)
+    for name in ('ime_support.ps1', 'network_cache.ps1', 'cloud_maintenance.ps1', 'cloud_inventory.json'):
+        copy_to(os.path.join(HERE, 'shared', name), pkg, name)
     copy_to(other_uninstall(), pkg, 'uninstall_other.ps1')
     print('组装：core %d / cloud %d / opt %d / 删 %d' %
           (stats['core'], stats['cloud'], stats['opt'], stats['drop']))
@@ -337,7 +337,7 @@ def check_content(pkg, with_cloud_opt):
         raise ValueError('R4 已移除官包修复工具')
     if with_cloud_opt:
         page = 'Optional/RichInput/SgDaily.html'
-        if page not in want or sha256(os.path.join(pkg, page)) != sha256(os.path.join(HERE, 'SgDaily.html')):
+        if page not in want or sha256(os.path.join(pkg, page)) != sha256(os.path.join(HERE, 'shared', 'SgDaily.html')):
             raise ValueError('富输入页面缺失或内容不符')
         if sum(f.startswith('HandInput/1.1.0.3449/') for f in want) != 13:
             raise ValueError('手写组件清单异常')
