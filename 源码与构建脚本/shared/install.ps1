@@ -161,6 +161,7 @@ try {
     $plan=New-SgInstallPlan $tx $Root $wantCloud $wantOpt $useHand
     Write-Host '[2/8] 写入程序和所选组件…'
     Install-SgFiles $tx $plan.AppPlan
+    Install-SgFiles $tx $plan.Runtime
     Assert-SgFiles $plan.Items
     $extras=@("$VER\PinyinUp.exe","$VER\SGDownload.exe",'SogouExe\SogouSvc.exe','SogouExe\HWSignatureEx.dll')
     foreach($name in $extras){New-SgPlaceholder $tx (Join-Path $Dest $name)}
@@ -178,7 +179,6 @@ try {
     } catch { Write-Host ('      [提示] 经典布局注册失败：' + $_.Exception.Message) -ForegroundColor Yellow }
 
     Invoke-SgInstallHelpers $tx $plan $wantCloud
-    Install-SogouRuntime $Root $VER $env:ProgramData $env:USERPROFILE $wantCloud
     Write-Host '[5/8] 准备皮肤目录...'
     try {
         $skinLib = Join-Path $Dest 'Skins'
@@ -240,6 +240,9 @@ try {
     Assert-SgFiles $plan.System
     Assert-SgRegistration
     Complete-SgTransaction $tx
+    if($VER -eq '16.11.0.6387' -and !$wantCloud){
+        try{Write-Host (Remove-SgCef $env:ProgramData)}catch{Write-Warning $_.Exception.Message}
+    }
 } catch {
     $failure=$_.Exception.Message
     try{Undo-SgTransaction $tx}catch{throw ($failure+' / '+$_.Exception.Message)}

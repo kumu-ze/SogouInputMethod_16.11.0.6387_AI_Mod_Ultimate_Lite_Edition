@@ -13,7 +13,7 @@ if($currentVersion -and $currentVersion -ne '16.11.0.6387'){throw '本机已切�
 
 Write-Host '即将卸载搜狗输入法 16.11 AI魔改精简版（程序、系统文件、注册表、防火墙规则、hosts 断网块）。'
 if($PurgeData){
-    if(!$Quiet -or !$Dest -or !$ConfirmedTarget){throw '清除资料须在安装器里勾选并确认。'}
+    if(!$FromWizard -or !$Quiet -or !$Dest -or !$ConfirmedTarget){throw '清除资料须在安装器里勾选并确认。'}
     Write-Host '已确认清除当前用户和本输入法的共享资料。'
 }else{Write-Host '保留本地资料，另存 Skins 下的 .ssf。卸载后请核对默认输入法。'}
 if (-not $Quiet) {
@@ -82,7 +82,7 @@ function Remove-SgPersonalData([string]$Target,[string]$Version){
     if(!$profile -or !$shared -or !$roaming -or !$local){throw '无法核对当前用户数据位置'}
     $paths=@("$profile\AppData\LocalLow\SogouPY","$profile\AppData\LocalLow\SogouPY.users",
         "$roaming\SogouPenSgim","$local\SogouCloudLite","$local\SogouPY","$roaming\SogouPY",
-        "$shared\SogouInput","$shared\SGAIInstall\Backup\Skins",
+        "$shared\SogouInput",
         "$Target\Skins","$Target\AllSkin","$Target\UserData",
         "$Target\$Version\Skins","$Target\$Version\AllSkin","$Target\$Version\UserData")
     foreach($path in $paths){

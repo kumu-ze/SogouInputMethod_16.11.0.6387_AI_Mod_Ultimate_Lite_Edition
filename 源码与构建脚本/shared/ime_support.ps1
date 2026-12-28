@@ -530,51 +530,6 @@ function Set-SgLegacySettings([string]$Target,[string]$Version){
     $lnk.Description='搜狗输入法属性设置'
     $lnk.Save()
 }
-function Install-SgCef([string]$Package,[string]$Version,[string]$Shared,[string]$Profile){
-    if($Version -ne '16.11.0.6387'){return}
-    $ErrorActionPreference='Stop'
-    $from=Join-Path $Package 'CEFRuntime'
-    $to=Join-Path $Shared 'SGAIAssistant\Browser'
-    $backup=Join-Path $Shared ('SGAIInstall\BrowserBackups\'+[guid]::NewGuid().ToString('N'))
-    $refs=Get-SgCefManifest
-    foreach($rel in $refs.Keys){
-        $src=Join-Path $from $rel
-        Assert-SgUpdatePath $src
-        if(![IO.File]::Exists($src) -or (Get-FileHash -LiteralPath $src).Hash -ne $refs[$rel]){throw "缺少匹配的 CEF 文件，请使用 16.11 可加组件版。$rel"}
-        Assert-SgUpdatePath (Join-Path $to $rel)
-    }
-    Assert-SgUpdatePath $backup
-    foreach($rel in $refs.Keys){
-        $f=Get-Item -LiteralPath (Join-Path $from $rel)
-        $dst=Join-Path $to $rel
-        $expected=$refs[$rel]
-        if([IO.File]::Exists($dst)){
-            $old=(Get-FileHash -LiteralPath $dst).Hash
-            if($old -eq $expected){continue}
-            if($old -ne '530EE4057D3A3DC35684684E51627A9B27BEF4AD56CBF37DDCED2507799DCDFF' -or $rel -notin 'SGMiniBrowserHelperHost.dll','SG1.0.0.10.dll','SGMiniBrowserHelperHost1.0.0.10.dll'){
-                throw "现有网页运行库与配套文件不同，已保留原件。请核对 $dst"
-            }
-            [void][IO.Directory]::CreateDirectory($backup)
-            [IO.File]::Copy($dst,(Join-Path $backup $rel))
-        }
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
-        [IO.File]::Copy($f.FullName,$dst,$true)
-        if((Get-FileHash -LiteralPath $dst).Hash -ne $expected){throw "网页运行库校验失败 $rel"}
-    }
-}
-function Install-SogouRuntime([string]$Package,[string]$Version,[string]$Shared,[string]$Profile,[bool]$Cloud=$false){
-    if($Version -ne '16.11.0.6387'){return}
-    $ErrorActionPreference='Stop'
-    if($Cloud){Install-SgCef $Package $Version $Shared $Profile}
-    else{Remove-SgCef $Shared}
-    $seed=Join-Path $Package 'DictSeed\sgim_gd_em_ext.bin'
-    $local=Join-Path $Profile 'AppData\LocalLow\SogouPY.users\00000001\sgim_gd_em_ext.bin'
-    if([IO.File]::Exists($seed) -and ![IO.File]::Exists($local)){
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($local))
-        [IO.File]::Copy($seed,$local,$false)
-    }
-}
-
 function Get-SgSkinLocation([string]$Profile){
     $ll=Join-Path $Profile 'AppData\LocalLow'
     $profiles=Join-Path $ll 'SogouPY.users'

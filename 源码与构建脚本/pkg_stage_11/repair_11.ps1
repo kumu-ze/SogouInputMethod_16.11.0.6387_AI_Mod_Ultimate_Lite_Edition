@@ -15,7 +15,9 @@ function Get-RepairPairs {
     return $pairs
 }
 function Get-RepairHash([string]$File) {
-    return (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash
+    $hash=Get-SgDigest (Assert-SgLocalFile $File)
+    if(!$hash){throw "缺少修复源 $File"}
+    return $hash
 }
 function Get-RepairSources([string]$Package) {
     $ErrorActionPreference='Stop'

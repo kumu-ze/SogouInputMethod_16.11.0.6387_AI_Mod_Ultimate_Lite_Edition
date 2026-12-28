@@ -117,11 +117,28 @@ try {
     Assert-SgRegistration
     Check $true 'actual x86 and x64 registration targets, absent or wrong paths rejected'
     $fakeReg=Join-Path $scratch 'apply_reg.ps1'
-    foreach($message in 'keys=1 vals=0 fail=1','FAIL registration',''){
+    foreach($message in 'keys=1 vals=0 fail=1','keys=0 vals=0 fail=0','FAIL registration',''){
         Set-ContentText $fakeReg ("param("+ '$InstallDir,$InputOnly,$Transaction' +") '$message'")
         Expect-Error {Invoke-SgRegistration $null $scratch $target} '注册表未通过'
     }
     Check $true 'partial or missing registry result is fatal'
+    $script:SgScriptHashes=@{'apply_reg.ps1'=(Get-SgDigest $fakeReg)}
+    [void](Read-SgPackageScript $scratch 'apply_reg.ps1')
+    Set-ContentText $fakeReg 'changed'
+    Expect-Error {Read-SgPackageScript $scratch 'apply_reg.ps1'} '校验失败'
+    $script:SgScriptHashes=$null
+    Check $true 'pinned script validated on the exact bytes to be read'
+
+    $tx=New-SgTransaction $target $ver
+    $existing=Join-Path $target 'existing.placeholder'
+    $new=Join-Path $target 'new.placeholder'
+    Set-ContentText $existing ''
+    New-SgPlaceholder $tx $existing
+    New-SgPlaceholder $tx $new
+    Check ((Get-Item -LiteralPath $existing -Force).IsReadOnly -and (Get-Item -LiteralPath $new -Force).IsReadOnly) 'empty placeholders protected'
+    Undo-SgTransaction $tx
+    Check (!(Get-Item -LiteralPath $existing -Force).IsReadOnly -and ![IO.File]::Exists($new)) 'existing placeholder attributes restored, new placeholder removed'
+
     # Mock registry values only. The path is deliberately not a valid Windows registry path.
     function Test-RegistryRecord {
         $fake=[pscustomobject]@{Type='String';Value='previous'}

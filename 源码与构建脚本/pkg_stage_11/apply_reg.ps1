@@ -1,6 +1,6 @@
 ﻿# apply_reg.ps1 — 搜狗输入法 11.0.0.4909 AI魔改精简版：注册表逐项直写（不导 .reg）
 # 用法：.\apply_reg.ps1 -InstallDir <安装目录>
-# 由 install.ps1 / 安装向导以 ScriptBlock 方式调用（绕过 ExecutionPolicy 对 .ps1 的拦截）。
+# 安装或修复入口负责建立写入记录，并在结束时复核两种架构。
 # GUID 依据：11.0 官方二进制（SogouPY.ime / SGTool.exe）静态扫描确认与 16.11 相同的
 #           TIP {E7EA138E-69F8-11D7-A6EA-00065B844310} / Profile {E7EA138F-69F8-11D7-A6EA-00065B844311}。
 param([string]$InstallDir = 'C:\Program Files (x86)\SogouInput', [switch]$InputOnly, $Transaction=$null)
@@ -94,7 +94,11 @@ SetVal $un 'VersionMinor' String '0'
 SetVal $un 'Publisher' String 'AI Modded Build (unofficial, not affiliated with Sogou)'
 
 }
-# Shared by setup and InputOnly repair. Keep Windows UserChoice untouched.
+# 仅完整安装时处理文件关联，保留 Windows UserChoice。
+if($InputOnly){
+    Write-Output ('keys=' + $script:keys + ' vals=' + $script:vals + ' fail=0')
+    return
+}
 function Register-SgFormats([string]$Tool){
     $machine='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
     $user='Registry::HKEY_CURRENT_USER\Software\Classes'

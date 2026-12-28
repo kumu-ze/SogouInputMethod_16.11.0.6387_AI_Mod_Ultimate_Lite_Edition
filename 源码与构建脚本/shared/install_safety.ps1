@@ -166,6 +166,11 @@ function New-SgPlaceholder($Tx, [string]$Path) {
     $dst = Assert-SgLocalFile $Path
     if (![IO.File]::Exists($dst)) {
         Add-SgRecord $Tx @{Kind='File';Dst=$dst;Before='';After='E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855';Placeholder=$true}
+    } else {
+        $existing = Get-Item -LiteralPath $dst -Force -ErrorAction Stop
+        if (!$existing.Length -and !$existing.IsReadOnly) {
+            Add-SgRecord $Tx @{Kind='ReadOnly';Dst=$dst}
+        }
     }
     Set-SgEmptyPlaceholder $dst
 }
@@ -230,12 +235,25 @@ function Assert-SgRegistration {
     }
 }
 
+function Read-SgPackageScript([string]$Package, [string]$Name) {
+    $file = Assert-SgLocalFile (Join-Path $Package $Name)
+    $bytes = [IO.File]::ReadAllBytes($file)
+    # GUI builds carry hashes of the trusted source scripts. The unpacked CLI uses its local package.
+    if ($script:SgScriptHashes) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','') }
+        finally { $sha.Dispose() }
+        if ($hash -ne $script:SgScriptHashes[$Name]) { throw "随包脚本校验失败 $Name" }
+    }
+    return [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff)
+}
+
 function Invoke-SgRegistration($Tx, [string]$Package, [string]$Target, [switch]$InputOnly) {
     $ErrorActionPreference = 'Stop'
-    $code = [IO.File]::ReadAllText((Join-Path $Package 'apply_reg.ps1'))
+    $code = Read-SgPackageScript $Package 'apply_reg.ps1'
     $result = @(& ([scriptblock]::Create($code)) -InstallDir $Target -InputOnly:$InputOnly -Transaction $Tx)
     $errors = @($result | Where-Object { $_ -like 'FAIL *' })
-    if ($errors.Count -or !($result -match '^keys=\d+ vals=\d+ fail=0$')) {
+    if ($errors.Count -or !($result -match '^keys=\d+ vals=[1-9]\d* fail=0$')) {
         throw ('注册表未通过核对 ' + ($errors -join ' / '))
     }
     Assert-SgRegistration
@@ -278,6 +296,12 @@ function Undo-SgTransaction($Tx) {
             $entry = [IO.File]::ReadAllText((Assert-SgLocalFile $file.FullName)) | ConvertFrom-Json
             switch ($entry.Kind) {
                 File { Undo-SgFile $Tx $entry }
+                ReadOnly {
+                    $dst = Assert-SgLocalFile $entry.Dst
+                    $item = Get-Item -LiteralPath $dst -Force -ErrorAction Stop
+                    if ($item.PSIsContainer -or $item.Length) { throw "占位文件已改变 $dst" }
+                    if ($item.IsReadOnly) { $item.IsReadOnly = $false }
+                }
                 Value { Undo-SgValue $entry }
                 Key {
                     if (Test-Path -LiteralPath $entry.Path) {
@@ -358,6 +382,33 @@ function Get-SgCopyList([string]$Pkg,[string]$Target,[string]$Version,[bool]$Clo
     }
 }
 
+function New-SgRuntimePlan($Tx, [string]$Package, [bool]$Cloud, [string]$Shared, [string]$Profile) {
+    $ErrorActionPreference = 'Stop'
+    if ($Tx.Info.Version -ne '16.11.0.6387') { return }
+    $seed = Join-Path $Package 'DictSeed\sgim_gd_em_ext.bin'
+    $local = Join-Path $Profile 'AppData\LocalLow\SogouPY.users\00000001\sgim_gd_em_ext.bin'
+    if ([IO.File]::Exists($seed) -and ![IO.File]::Exists($local)) {
+        $new = @(New-SgFilePlan $Tx @([pscustomobject]@{Src=$seed;Dst=$local}))
+        if ($new.Count -and !$new[0].Before) { $new[0] }
+    }
+    if (!$Cloud) { return }
+    $refs = Get-SgCefManifest
+    foreach ($rel in $refs.Keys) {
+        $src = Join-Path $Package "CEFRuntime\$rel"
+        $dst = Join-Path $Shared "SGAIAssistant\Browser\$rel"
+        if ((Get-SgDigest (Assert-SgLocalFile $src)) -ne $refs[$rel]) { throw "网页运行库校验失败 $rel" }
+        $changes = @(New-SgFilePlan $Tx @([pscustomobject]@{Src=$src;Dst=$dst}))
+        if (!$changes.Count) { continue }
+        $entry = $changes[0]
+        if ($entry.After -ne $refs[$rel]) { throw "修复源发生变化 $src" }
+        if ($entry.Before -and ($entry.Before -ne '530EE4057D3A3DC35684684E51627A9B27BEF4AD56CBF37DDCED2507799DCDFF' -or
+            $rel -notin 'SGMiniBrowserHelperHost1.0.0.10.dll','SGMiniBrowserHelperHost.dll','SG1.0.0.10.dll')) {
+            throw "现有网页运行库与配套文件不同，已保留原件。请核对 $dst"
+        }
+        $entry
+    }
+}
+
 function New-SgInstallPlan($Tx, [string]$Package, [bool]$Cloud, [bool]$Opt, [bool]$Hand) {
     $ErrorActionPreference = 'Stop'
     if ($Hand) { Assert-SogouHand $Package }
@@ -366,7 +417,15 @@ function New-SgInstallPlan($Tx, [string]$Package, [bool]$Cloud, [bool]$Opt, [boo
     # Prepare both sets in full before stopping any process or changing the existing installation.
     $imePlan = @(New-SgFilePlan $Tx $system)
     $appPlan = @(New-SgFilePlan $Tx $items)
-    return [pscustomobject]@{System=$system; Items=$items; ImePlan=$imePlan; AppPlan=$appPlan}
+    if ($script:SgScriptHashes) {
+        foreach ($item in $appPlan) {
+            if ([IO.Path]::GetExtension($item.Src) -ne '.ps1') { continue }
+            $name = [IO.Path]::GetFileName($item.Src)
+            if ($item.After -ne $script:SgScriptHashes[$name]) { throw "维护脚本摘要不一致 $name" }
+        }
+    }
+    $runtime = @(New-SgRuntimePlan $Tx $Package $Cloud $env:ProgramData $env:USERPROFILE)
+    return [pscustomobject]@{System=$system; Items=$items; ImePlan=$imePlan; AppPlan=$appPlan; Runtime=$runtime}
 }
 
 function Install-SgSystem($Tx, $Plan) {

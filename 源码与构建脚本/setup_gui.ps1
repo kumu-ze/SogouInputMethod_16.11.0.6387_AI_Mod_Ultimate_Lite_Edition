@@ -1,4 +1,4 @@
-﻿# Sogou IME 16.11.0.6387 AI Mod - GUI Installer (compiled to exe via ps2exe)
+﻿# Sogou IME __VERSION__ AI Mod - GUI Installer (compiled to exe via ps2exe)
 param([switch]$noelevate)
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName System.Windows.Forms
@@ -46,8 +46,10 @@ if (-not $isAdmin -and -not $noelevate) {
 
 if(!$env:SOGOUAI_UNPACK -and !(Enter-SgSetup)){Show-SgExistingSetup;exit 0}
 # ---- constants ----
-$VER = '16.11.0.6387'
-$CN_TITLE = '搜狗输入法16.11_AI魔改精简版'
+$VER = '__VERSION__'
+$isV11 = $VER -eq '11.0.0.4909'
+$script:SgScriptHashes = __SCRIPT_HASHES__
+$CN_TITLE = '搜狗输入法__LABEL___AI魔改精简版'
 
 # ---- 默认安装目录：优先沿用系统里已装搜狗的位置，而不是死板地永远 C 盘 ----
 # 探测顺序：本魔改版上次安装记录 → 官方版卸载记录/安装记录 → 正在运行的搜狗进程路径
@@ -108,7 +110,7 @@ function Find-ExistingSogouDir {
 $DefDest = Find-ExistingSogouDir
 
 # ---- 编译期变体（变体脚本会在生成 lite 版时把这一行改掉）----
-#   full : 可选组件（云同步默认关闭 / 颜文字富输入可选）
+#   full : 可选组件（云同步按版本设置默认值 / 颜文字富输入可选）
 #   lite : 什么都不加，只让用户选安装目录（没有任何可添加的组件，限制联网）
 $BuildVariant = 'full'
 $IsFull = ($BuildVariant -eq 'full')
@@ -130,70 +132,66 @@ if ($fs.Length -gt 16) {
 $fs.Close()
 # 载荷布局：[exe][payload.7z][int64 len][8B 'SGPKGAI1'][7zr.exe][int64 len][8B 'SGPKGAX1']
 function Read-Blob([IO.FileStream]$fs, [long]$offset, [long]$length, [string]$outFile) {
-    [void]$fs.Seek($offset, [IO.SeekOrigin]::Begin)
-    $out = [IO.File]::Create($outFile)
-    $buf = New-Object byte[] 1048576
-    $left = $length
-    while ($left -gt 0) {
-        $n = [int][Math]::Min($buf.Length, $left)
-        $read = $fs.Read($buf, 0, $n)
-        if ($read -le 0) { break }
-        $out.Write($buf, 0, $read)
-        $left -= $read
+    if($offset -lt 0 -or $length -le 0 -or $offset -gt $fs.Length -or $length -gt ($fs.Length-$offset)){
+        throw '安装包数据范围不正确。'
     }
-    $out.Close()
+    [void]$fs.Seek($offset, [IO.SeekOrigin]::Begin)
+    $out = [IO.File]::Open((Assert-SgLocalFile $outFile),'CreateNew','Write','None')
+    try {
+        $buf = New-Object byte[] 1048576
+        while($length -gt 0){
+            $n = [int][Math]::Min([long]$buf.Length, $length)
+            $read = $fs.Read($buf, 0, $n)
+            if ($read -le 0) { throw '安装包被截断。' }
+            $out.Write($buf, 0, $read)
+            $length -= $read
+        }
+    } finally { $out.Dispose() }
 }
 
 function Extract-Payload([string]$target,[bool]$SkipCef=$false) {
-    if (-not $target) { $target = Join-Path $env:TEMP ('SogouAI16_pkg_' + [guid]::NewGuid().ToString('N')) }
-    New-Item $target -ItemType Directory -Force | Out-Null
-    $fs = [IO.File]::OpenRead($exePath)
-    $total = $fs.Length
-    [void]$fs.Seek(-16, [IO.SeekOrigin]::End)
-    $tr = New-Object byte[] 16; [void]$fs.Read($tr, 0, 16)
-    $tailMark = [Text.Encoding]::ASCII.GetString($tr, 8, 8)
-    $sevenR = $null
-    if ($tailMark -eq 'SGPKGAX1') {
-        $lenX = [BitConverter]::ToInt64($tr, 0)
-        $offX = $total - 16 - $lenX
-        $sevenR = Join-Path $target '7zr.exe'
-        Read-Blob $fs $offX $lenX $sevenR
-        [void]$fs.Seek($offX - 16, [IO.SeekOrigin]::Begin)
-        $tr2 = New-Object byte[] 16; [void]$fs.Read($tr2, 0, 16)
-        if ([Text.Encoding]::ASCII.GetString($tr2, 8, 8) -ne 'SGPKGAI1') { $fs.Close(); throw '载荷块标记不对' }
-        $lenP = [BitConverter]::ToInt64($tr2, 0)
-        $offP = $offX - 16 - $lenP
-    } else {
-        if ($tailMark -ne 'SGPKGAI1') { $fs.Close(); throw '本程序不是有效的安装包' }
-        $lenP = [BitConverter]::ToInt64($tr, 0)
-        $offP = $total - 16 - $lenP
-    }
-    $arcTmp = Join-Path $target 'payload.7z'
-    Read-Blob $fs $offP $lenP $arcTmp
-    $fs.Close()
-
-    $ok = $false
-    if ($sevenR -and (Test-Path $sevenR)) {
-        $omit=@()
-        if($SkipCef){$omit+='-x!pkg\CEFRuntime'}
-        $err = & $sevenR x $arcTmp ('-o' + $target) -y -bso0 -bsp0 @omit 2>&1
-        if ($LASTEXITCODE -eq 0) { $ok = $true }
-        else { $errTxt = ($err -join ' ') }
-    }
-    if (-not $ok) {
-        $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-        if (-not (Test-Path $tar)) { $tar = 'tar' }
-        $omit=@()
+    $ErrorActionPreference='Stop'
+    if(!$target){$target=Join-Path $env:TEMP ('SogouAI__MAJOR___pkg_'+[guid]::NewGuid().ToString('N'))}
+    $target=Assert-SgLocalFile $target
+    if($target.Length -le 3){throw '请指定独立的空解包目录。'}
+    [void][IO.Directory]::CreateDirectory($target)
+    if([IO.Directory]::GetFileSystemEntries($target).Length){throw '解包目录非空，已保留原文件。'}
+    $arcTmp=Join-Path $target 'payload.7z'
+    $tar=Join-Path $env:SystemRoot 'System32\tar.exe'
+    $sevenR=$null
+    $fs=[IO.File]::OpenRead($exePath)
+    try{
+        $end=$fs.Length
+        foreach($expected in 'SGPKGAX1','SGPKGAI1'){
+            if($end -le 16){throw '安装包尾部不完整。'}
+            [void]$fs.Seek($end-16,[IO.SeekOrigin]::Begin)
+            $tr=New-Object byte[] 16
+            if($fs.Read($tr,0,16) -ne 16){throw '安装包尾部读取失败。'}
+            $tag=[Text.Encoding]::ASCII.GetString($tr,8,8)
+            if($expected -eq 'SGPKGAX1' -and $tag -eq 'SGPKGAI1'){continue}
+            $length=[BitConverter]::ToInt64($tr,0)
+            if($tag -ne $expected -or $length -le 0 -or $length -ge ($end-16)){throw '安装包标记或数据长度异常。'}
+            $end=$end-16-$length
+            if($expected -eq 'SGPKGAI1'){Read-Blob $fs $end $length $arcTmp}
+            elseif(![IO.File]::Exists($tar)){
+                $sevenR=Join-Path $target '7zr.exe'
+                Read-Blob $fs $end $length $sevenR
+            }
+        }
+    }finally{$fs.Dispose()}
+    $omit=@()
+    if([IO.File]::Exists($tar)){
         if($SkipCef){$omit+='--exclude=pkg/CEFRuntime'}
-        $err = & $tar -xf $arcTmp @omit -C $target 2>&1
-        if ($LASTEXITCODE -eq 0) { $ok = $true }
-        else { $errTxt = ($err -join ' ') }
-    }
-    if (-not $ok) { throw ("解包失败：" + $errTxt) }
-    Remove-Item -LiteralPath $arcTmp -Force -ErrorAction SilentlyContinue
-    $pkg = Join-Path $target 'pkg'
-    if (Test-Path $pkg) { return $pkg }
-    return $target
+        $err=& $tar -xf $arcTmp @omit -C $target 2>&1
+    }elseif($sevenR){
+        if($SkipCef){$omit+='-x!pkg\CEFRuntime'}
+        $err=& $sevenR x $arcTmp ('-o'+$target) -y -bso0 -bsp0 @omit 2>&1
+    }else{throw '缺少系统 tar.exe 和内置解包工具。'}
+    if($LASTEXITCODE -ne 0){throw ("解包失败 "+($err -join ' '))}
+    [IO.File]::Delete($arcTmp)
+    $pkg=Assert-SgLocalFile (Join-Path $target 'pkg')
+    if(![IO.Directory]::Exists($pkg)){throw '未找到安装包的 pkg 目录。'}
+    return $pkg
 }
 if ($env:SOGOUAI_UNPACK) {
     if (-not $Embedded) { exit 2 }
@@ -244,14 +242,14 @@ function Resolve-DestPath([string]$raw) {
 
 # ---- build form ----
 $f=New-Object Windows.Forms.Form
-$f.Text='搜狗拼音 16.11 AI魔改版  ·  2026 圣诞版  ·  安装与维护 · R4'
+$f.Text='搜狗拼音 __LABEL__ AI魔改版  ·  2026 圣诞版  ·  安装与维护 · R4'
 $f.Font=[Drawing.Font]::new('Microsoft YaHei UI',9)
 $f.StartPosition='CenterScreen'
 $f.FormBorderStyle='FixedSingle'
 $f.MaximizeBox=$false
 $f.AutoScaleMode='None'
 $f.AutoScroll=$true
-$f.BackColor=[Drawing.ColorTranslator]::FromHtml('#F2F2F9')
+$f.BackColor=[Drawing.ColorTranslator]::FromHtml('#__BACKGROUND__')
 $f.ClientSize=[Drawing.Size]::new(740,782)
 $f.MinimumSize=[Drawing.Size]::new(600,480)
 $f.Height=[math]::Min($f.Height,[Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height-4)
@@ -312,7 +310,7 @@ function InputLine($parent,$x,$y,$w,$h,$sz){
     $inner=Part $frame Panel 1 1 ($w-2) ($h-2)
     $tb=Part $inner TextBox 12 8 ($w-26) ($h-14) '' $sz
     $tb.BorderStyle='None'
-    $tb.Add_Enter({$this.Parent.Parent.BackColor=Ink '6A56D8'})
+    $tb.Add_Enter({$this.Parent.Parent.BackColor=Ink '__FOCUS__'})
     $tb.Add_Leave({$this.Parent.Parent.BackColor=Ink 'D3DFE6'})
     return $tb
 }
@@ -364,12 +362,14 @@ $btnBr.Add_Click({
 $chkCloud=$null;$chkOpt=$null;$chkHand=$null
 if($IsFull){
     $chkCloud=Part $top CheckBox 19 94 112 26 '云同步' 9.5
-    $chkCloud.Checked=$false
+    $chkCloud.Checked=$isV11
     $chkHand=Part $top CheckBox 145 94 126 26 '手写输入' 9.5
     $chkOpt=Part $top CheckBox 278 94 164 26 '颜文字与富输入' 9.5
-    $optionHint=Part $top Label 18 119 421 23 '默认限制联网。勾选云同步后，5 个程序按系统策略联网。' 8.5 '526C7D'
+    $cloudHint=if($isV11){'含词库同步。4 个程序按系统策略联网，云候选可能上传输入。'}else{'5 个程序可按系统策略联网。同步未确认，云候选可能上传输入。'}
+    $defaultHint=if($isV11){$cloudHint}else{'默认限制联网。勾选云同步后，5 个程序按系统策略联网。'}
+    $optionHint=Part $top Label 18 119 421 23 $defaultHint 8.5 '526C7D'
     $chkCloud.Add_CheckedChanged({
-        $optionHint.Text=if($chkCloud.Checked){'5 个程序可按系统策略联网。同步未确认，云候选可能上传输入。'}else{'限制已知搜狗程序联网。手写和颜文字可单独使用。'}
+        $optionHint.Text=if($chkCloud.Checked){$cloudHint}else{'限制已知搜狗程序联网。手写和颜文字可单独使用。'}
     })
 }else{
     [void](Part $top Label 18 95 418 25 '本地拼音与默认皮肤' 10 '26485C' $true)
@@ -620,7 +620,7 @@ function Show-SgGuide {
 $btnPlan.Add_Click({Show-SgGuide})
 $btnLog.Add_Click({
     $text=$log.Text
-    if(!$text){$path=Join-Path $env:ProgramData 'SGAIInstall\install_16.log'
+    if(!$text){$path=Join-Path $env:ProgramData 'SGAIInstall\install___MAJOR__.log'
         if(Test-Path -LiteralPath $path){$text=(Get-Content -LiteralPath $path -Encoding UTF8 -Tail 120) -join [Environment]::NewLine}else{$text='本次还没有安装或修复记录。'}}
     Show-Details '安装与修复日志' $text
 })
@@ -1205,7 +1205,8 @@ Set-SgHelp $btnDetect '重新检查这台电脑上的搜狗版本、安装位置
 Set-SgHelp $tbDest '输入程序目录，自动补齐 SogouInput。请使用专用目录，重装时沿用原位置。'
 Set-SgHelp $btnBr '浏览文件夹。可选其他磁盘，不能选择磁盘根目录或系统目录。'
 Set-SgHelp $btnGo '核对本次选择并开始安装。重装会移除未勾选的可选组件，个人词库和皮肤保留。'
-Set-SgHelp $chkCloud '云相关程序沿用系统出站规则，目标地址不限于登录服务。云候选可能发送输入内容。16.11 词库同步尚未确认可用。'
+$cloudCaveat=if($isV11){'账号皮肤可能持续加载。'}else{'16.11 词库同步尚未确认可用。'}
+Set-SgHelp $chkCloud ('云相关程序沿用系统出站规则，目标地址不限于登录服务。云候选可能发送输入内容。'+$cloudCaveat)
 Set-SgHelp $chkHand '安装离线手写输入，完成后可从这里或开始菜单打开。'
 Set-SgHelp $chkOpt '安装原生组件和离线富输入页，从开始菜单搜索「搜狗富输入」。点击复制，无需导入。'
 Set-SgHelp $btnOpenSet '打开当前输入法的属性设置。优先使用当前版本的个人中心，缺少组件或打不开时改用原生属性设置。'
@@ -1244,7 +1245,7 @@ function Get-SgPolicyHint {
     # A quick clue for the next action. The worker checks the active rules.
     try{
         $h=[IO.File]::ReadAllText("$env:SystemRoot\System32\drivers\etc\hosts")
-        $part=[regex]::Match($h,'(?s)# --- Sogou16AI offline guard BEGIN ---(.*?)# --- Sogou16AI offline guard END ---')
+        $part=[regex]::Match($h,'(?s)# --- Sogou__MAJOR__AI offline guard BEGIN ---(.*?)# --- Sogou__MAJOR__AI offline guard END ---')
         if(!$part.Success){return 'Unknown'}
         if($part.Value -match '(?m)^127\.0\.0\.1 account\.sogou\.com\r?$'){return 'Restricted'}
         return 'Cloud'
@@ -1394,7 +1395,7 @@ function Clear-SgSetupTemp([string]$Path) {
     # Never follow links or remove a caller-selected folder.
     $base=Assert-SgPlainPath (Get-SgExpanded $Path)
     $parent=(Get-SgExpanded $env:TEMP).TrimEnd('\')
-    if([IO.Path]::GetDirectoryName($base) -ne $parent -or [IO.Path]::GetFileName($base) -notmatch '^SogouAI16_pkg_[0-9a-f]{32}$'){throw '已拒绝非本包临时目录。'}
+    if([IO.Path]::GetDirectoryName($base) -ne $parent -or [IO.Path]::GetFileName($base) -notmatch '^SogouAI__MAJOR___pkg_[0-9a-f]{32}$'){throw '已拒绝非本包临时目录。'}
     if(![IO.Directory]::Exists($base)){return}
     $todo=New-Object 'System.Collections.Generic.Stack[string]'
     $folders=New-Object 'System.Collections.Generic.Stack[string]'
@@ -1441,15 +1442,17 @@ function Invoke-SgNetworkWorker {
             if(!$Work.CanRestore){throw '请用同版可加组件版恢复联网。'}
             Stage 12 '正在解包，补回云组件'
             if($Embedded -and (!$Root -or ![IO.Directory]::Exists($Root))){
-                $temp=Join-Path $env:TEMP ('SogouAI16_pkg_'+[guid]::NewGuid().ToString('N'))
+                $temp=Join-Path $env:TEMP ('SogouAI__MAJOR___pkg_'+[guid]::NewGuid().ToString('N'))
                 $Work.Temp=$temp
                 $Root=Extract-Payload $temp (!$Online)
                 if($Root -ne (Join-Path $temp 'pkg')){throw '解包未生成预期目录。'}
                 $Work.Root=$Root
             }
             if($Embedded -and $VER -eq '16.11.0.6387' -and ![IO.File]::Exists((Join-Path $Root 'CEFRuntime\libcef.dll'))){
-                $refreshed=Extract-Payload ([IO.Path]::GetDirectoryName($Root)) $false
-                if($refreshed -ne $Root){throw '恢复时解包目录不一致。'}
+                $prior=[IO.Path]::GetDirectoryName($Root)
+                $Root=Extract-Payload -SkipCef $false
+                $Work.Root=$Root
+                try{Clear-SgSetupTemp $prior}catch{Write-Warning $_.Exception.Message}
             }
             $plan=Get-SgComponentPlan $Root $Target $VER $env:ProgramData $env:SystemRoot
             if((Get-SgFileDigest (Join-Path $Target "$VER\SGTool.exe")) -ne (Get-SgFileDigest (Join-Path $Root "ProgramFiles\$VER\SGTool.exe"))){throw '主程序与本版不匹配，请用同版安装器修复。'}
@@ -1518,7 +1521,7 @@ function Invoke-SgNetworkWorker {
                 $Work.Error+=' 已恢复断网规则。'
             }catch{$Work.Error+=' 联网状态未确认，请重试断网并清理。'}
         }
-        if($Work.Temp -and !$Work.Root -and [IO.Path]::GetDirectoryName($Work.Temp) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($Work.Temp) -match '^SogouAI16_pkg_[a-f0-9]{32}$'){
+        if($Work.Temp -and !$Work.Root -and [IO.Path]::GetDirectoryName($Work.Temp) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($Work.Temp) -match '^SogouAI__MAJOR___pkg_[a-f0-9]{32}$'){
             try{Clear-SgSetupTemp $Work.Temp}catch{Write-Warning $_.Exception.Message}
         }
     }
@@ -1542,7 +1545,7 @@ function Start-SgNetworkJob([bool]$Online){
         $work=[hashtable]::Synchronized(@{Online=$Online;Label=$caption;Verified=$false;Partial=$false;CanRestore=($IsFull -and $VER -eq $entry.version)})
         $pipe=[PowerShell]::Create()
         $code=''
-        foreach($name in 'Assert-SgPlainPath','Get-SgKnownDirectory','Test-SgSignedCore','Get-SgInstallState','Get-SgFileDigest','Read-Blob','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
+        foreach($name in 'Assert-SgLocalFile','Assert-SgPlainPath','Get-SgKnownDirectory','Test-SgSignedCore','Get-SgInstallState','Get-SgFileDigest','Read-Blob','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
             $code+='function '+$name+' {'+[Environment]::NewLine+(Get-Command $name -CommandType Function -ErrorAction Stop).Definition+[Environment]::NewLine+'}'+[Environment]::NewLine
         }
         [void]$pipe.AddScript($code).AddStatement().AddCommand('Invoke-SgNetworkWorker').AddArgument($work).AddArgument($entry.dest).AddArgument($entry.version).AddArgument($Online).AddArgument($exePath).AddArgument($Embedded).AddArgument($script:Root)
@@ -1604,7 +1607,9 @@ function Get-SetupRoot([bool]$IncludeCef=$false) {
     if($Embedded -and (!$script:Root -or !(Test-Path -LiteralPath $script:Root))){
         $script:Root=Extract-Payload -SkipCef (!$IncludeCef)
     }elseif($Embedded -and $IncludeCef -and $VER -eq '16.11.0.6387' -and ![IO.File]::Exists((Join-Path $script:Root 'CEFRuntime\libcef.dll'))){
-        $script:Root=Extract-Payload ([IO.Path]::GetDirectoryName($script:Root)) $false
+        $prior=[IO.Path]::GetDirectoryName($script:Root)
+        $script:Root=Extract-Payload -SkipCef $false
+        try{Clear-SgSetupTemp $prior}catch{Write-Warning $_.Exception.Message}
     }
     $script:Root=Get-SgExpanded $script:Root
     return $script:Root
@@ -1613,21 +1618,22 @@ $btnRepair.Add_Click({
     if($script:busy){return}
     $d=Resolve-DestPath $tbDest.Text
     if(!$d.ok){$status.Text=$d.why;return}
-    if(!(Test-Path -LiteralPath (Join-Path $d.dest $VER))){$status.Text='未找到 16.11，请选择原安装位置或先点击「开始安装」。';return}
-    if([Windows.Forms.MessageBox]::Show($f,("核对并恢复 16.11 核心文件、系统输入服务和简体中文键盘。"+[Environment]::NewLine+$d.dest+[Environment]::NewLine+[Environment]::NewLine+"使用内置文件。两份 SogouPY.ime 使用内置原生菜单版，原厂签名失效。保留个人词库和组件。修复后请重启。继续吗？"),'一键修复','YesNo','Question') -ne 'Yes'){return}
+    if(!(Test-Path -LiteralPath (Join-Path $d.dest $VER))){$status.Text='未找到 __LABEL__，请选择原安装位置或先点击「开始安装」。';return}
+    if([Windows.Forms.MessageBox]::Show($f,("核对并恢复 __LABEL__ 核心文件、系统输入服务和简体中文键盘。"+[Environment]::NewLine+$d.dest+[Environment]::NewLine+[Environment]::NewLine+$(if($isV11){'使用内置文件。保留个人词库和组件。继续吗？'}else{'使用内置文件。两份 SogouPY.ime 使用内置原生菜单版，原厂签名失效。保留个人词库和组件。修复后请重启。继续吗？'})),'一键修复','YesNo','Question') -ne 'Yes'){return}
     Set-Working $true
     $okRepair=$false
     try {
         $ErrorActionPreference='Stop'
         Log '正在核对安装包和输入法文件…'
         $pkg=Get-SetupRoot
-        foreach($name in 'ime_support.ps1','repair_16.ps1'){
-            . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $pkg $name))))
+        foreach($name in 'ime_support.ps1','repair___MAJOR__.ps1'){
+            . ([scriptblock]::Create((Read-SgPackageScript $pkg $name)))
         }
         Invoke-SogouRepair $pkg $d.dest
         Update-SgRuntimeNotice
         $okRepair=!$script:runtimeWarning
-        if($okRepair){Log '修复完成。重启电脑后请右键状态栏测试「全局设置」，再到记事本试打。'}
+        if($okRepair -and $isV11){Log '文件和注册检查完成。请在本窗口与记事本各切换两次并试打。'}
+        elseif($okRepair){Log '修复完成。重启电脑后请右键状态栏测试「全局设置」，再到记事本试打。'}
         else{Log $script:runtimeWarning}
     }catch{
         Log ('修复未完成　'+$_.Exception.Message)
@@ -1666,7 +1672,7 @@ function Log($t) {
         if (-not $script:LogFile) {
             $ld = Join-Path $env:ProgramData 'SGAIInstall'
             if (-not (Test-Path -LiteralPath $ld)) { New-Item -ItemType Directory -Path $ld -Force -ErrorAction Stop | Out-Null }
-            $script:LogFile = Join-Path $ld 'install_16.log'
+            $script:LogFile = Join-Path $ld 'install___MAJOR__.log'
         }
         Add-Content -LiteralPath $script:LogFile -ErrorAction Stop -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $t)
     } catch {
@@ -1697,18 +1703,9 @@ foreach ($c in @($chkCloud, $chkOpt, $chkHand)) {
 Update-Plan
 
 function Get-SgRemoveScript([string]$Root,[string]$Version){
-    $pins=@{
-        '11.0.0.4909'='dcee138ea239905a8b0686e63a124bfc1e332b6bfa967407c19c0de8c14a9066'
-        '16.11.0.6387'='c976f9d3b5fcbf2ae3357631e64a0c6ca769b22e17518ea12d7d70118125163d'
-    }
-    if(!$pins.ContainsKey($Version)){throw '未支持该版本，请核对安装器。'}
+    if($Version -notin '11.0.0.4909','16.11.0.6387'){throw '未支持该版本，请核对安装器。'}
     $file=if($Version -eq $VER){'uninstall.ps1'}else{'uninstall_other.ps1'}
-    $source=Join-Path $Root $file
-    $bytes=[IO.File]::ReadAllBytes($source)
-    $sha=[Security.Cryptography.SHA256]::Create()
-    try{$hash=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')}finally{$sha.Dispose()}
-    if($hash -ne $pins[$Version]){throw '内置卸载脚本校验失败，请重新获取同版安装器。'}
-    return [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff)
+    return Read-SgPackageScript $Root $file
 }
 function Assert-SgRemoveTarget([string]$Dir,[string]$Version){
     $seen=Get-SgInstallState $Dir $Version
@@ -1734,7 +1731,7 @@ function Confirm-SgRemoval([string]$Version,[string]$Dir,[bool]$Purge) {
         $location.AutoEllipsis=$true
         if($Purge){
             $warning='本次卸载将会完全卸载搜狗输入法以及相关的任何数据，你确定吗？'
-            $detail='将删除当前用户的本地词库、设置、皮肤和缓存，以及本输入法的共享资料和皮肤备份。此操作不可撤销。其他用户的个人目录、外部自存文件和云端数据不受影响。'
+            $detail='将删除当前用户的本地词库、设置、皮肤和缓存，以及本输入法的共享资料。历史皮肤备份将保留。此操作不可撤销。其他用户的个人目录、外部自存文件和云端数据不受影响。'
         }else{
             $warning='你确定要卸载吗？本次卸载不会删除个人本地词库和默认皮肤文件夹下的皮肤。'
             $detail='将关闭搜狗、移除本版程序、输入法登记和本项目的网络规则。请先保存工作，卸载后重启电脑。'
@@ -1998,8 +1995,8 @@ function Invoke-SgSelectedInstall {
     $label=if($sgBefore.Kind -eq 'Official'){'官方版'}else{'精简版'}
     $prompt=if($sgBefore.Version){"本机已安装搜狗输入法 $($sgBefore.Version)（$label）。是否确定安装 $VER（$edition）？"}else{"是否确定安装搜狗输入法 $VER（$edition）？"}
     $review=$prompt+[Environment]::NewLine+[Environment]::NewLine+$summary.Text+[Environment]::NewLine+$dest+[Environment]::NewLine+[Environment]::NewLine+
-        '将关闭搜狗进程，备份并替换系统输入文件，注册并设置默认输入法，更新防火墙和 hosts。未勾选的可选组件会被移除。'+[Environment]::NewLine
-    $review+='右键「全局设置」使用原生属性页。两份 SogouPY.ime 已修改，原厂签名失效，安装后请重启。'+[Environment]::NewLine
+        '将关闭搜狗进程，备份并替换系统输入文件，更新并核对防火墙和 hosts，再注册并设置默认输入法。未勾选的可选组件会被移除。'+[Environment]::NewLine
+    if(!$isV11){$review+='右键「全局设置」使用原生属性页。两份 SogouPY.ime 已修改，原厂签名失效，安装后请重启。'+[Environment]::NewLine}
     if($chkCloud -and $chkCloud.Checked){$review+='云相关程序按系统策略出站，目标不限于登录。云候选可能上传输入内容。'+[Environment]::NewLine}
     else{$review+='将限制已知搜狗程序联网，重装会移除已装的云组件。'+[Environment]::NewLine}
     if($script:sgProbe.Kind -eq 'OtherMod'){$review+="将从 $($script:sgProbe.Version) 换成 $VER。会备份已识别的旧引擎文件，个人词库和皮肤保留。换装后请重启电脑。"+[Environment]::NewLine}
@@ -2012,7 +2009,7 @@ function Invoke-SgSelectedInstall {
 "  C:\Windows\SysWOW64\  SogouPY.ime / SogouTSF.ime`n" +
 "  两处 IME\SogouPY\SogouImeBroker.exe`n`n" +
 "· 会先停掉 ctfmon（这些文件可能被它加载着）`n" +
-        "· 所有改动先独立备份到 Program Files\SogouAI.InstallState"+[Environment]::NewLine +
+        "· 本次替换的文件先独立备份到 Program Files\SogouAI.InstallState"+[Environment]::NewLine +
         "· 逐个核对新旧文件，写入失败时按记录恢复"+[Environment]::NewLine +
         "· 文件仍被占用时停止安装，请重启后重试"+[Environment]::NewLine +
 "继续吗？"))) { return }
@@ -2047,12 +2044,12 @@ function Invoke-SgSelectedInstall {
     $ErrorActionPreference = 'Stop'
     try {
         if ($Embedded) {
-            Log '[0/11] 解包内置安装文件（7z 实体压缩，随包自带解压器，请稍候）...'
+            Log '[0/11] 正在解包内置安装文件…'
             [void](Get-SetupRoot $useCloud)
             Log '      解包完成'
         }
         $ErrorActionPreference = 'Stop'
-        . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $Root 'ime_support.ps1'))))
+        . ([scriptblock]::Create((Read-SgPackageScript $Root 'ime_support.ps1')))
         Assert-SogouImeFiles $Root
         $current=Get-SgInstallState $dest $VER
         if($current.Kind -ne $sgBefore.Kind -or $current.Dir -ne $sgBefore.Dir -or $current.Version -ne $sgBefore.Version){throw '安装信息已改变，请重新检测。'}
@@ -2061,6 +2058,7 @@ function Invoke-SgSelectedInstall {
         $verDir=Join-Path $dest $VER
         Log '[2/11] 正在写入并校验所选程序和组件…'
         Install-SgFiles $tx $change.Plan.AppPlan
+        Install-SgFiles $tx $change.Plan.Runtime
         Assert-SgFiles $change.Items
         Log '[2c/11] 防更新占位...'
         $phDirs = @($verDir, (Join-Path $dest 'SogouExe'))
@@ -2089,7 +2087,7 @@ function Invoke-SgSelectedInstall {
         if($productKey.Version -ne $VER -or $productKey.'(default)'.TrimEnd('\') -ne $dest -or !$tipOK){throw '注册信息与内置引擎不匹配，请查看日志后修复。'}
         try {
             $immSig = '[DllImport("imm32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr ImmInstallIME(string lpszIMEFileName, string lpszLayoutText);'
-            $imm = Add-Type -MemberDefinition $immSig -Name 'SGAI16Imm' -Namespace 'Win32' -PassThru -ErrorAction Stop
+            $imm = Add-Type -MemberDefinition $immSig -Name 'SGAI__MAJOR__Imm' -Namespace 'Win32' -PassThru -ErrorAction Stop
             $hkl = $imm::ImmInstallIME('SogouPY.ime', '搜狗拼音输入法')
             if ($hkl -ne [IntPtr]::Zero) { Log '      经典输入法布局已注册（老程序兼容）' }
             else { Log '      [提示] 经典布局注册返回空（可能已注册过），不影响 TSF 主路径' }
@@ -2099,14 +2097,6 @@ function Invoke-SgSelectedInstall {
         # 只写 HKLM TIP + 语言列表不够——TSF 按每用户装配枚举，缺了它装完不出现在列表。
         Log '[5/11] 正在运行注册助手并复查输入服务…'
         Invoke-SgInstallHelpers $tx $change.Plan $useCloud
-        if($VER -eq '16.11.0.6387'){
-            try{
-                Install-SogouRuntime $Root $VER $env:ProgramData $env:USERPROFILE $useCloud | ForEach-Object {Log ([string]$_)}
-            }catch{
-                if($useCloud){throw}
-                Log ('CEF 清理未完成。'+$_.Exception.Message+' 请关闭搜狗设置后再点断网并清理。')
-            }
-        }
         Log '[6/11] 准备皮肤目录...'
         try {
             $skinLib = Join-Path $dest 'Skins'
@@ -2134,7 +2124,7 @@ function Invoke-SgSelectedInstall {
         catch{Log ('更新保护未完整通过。'+$_.Exception.Message)}
         Log '[8/11] 已写入联网规则，稍后核对生效状态。'
 
-        Log '[9/11] 建立开始菜单快捷方式（旧版属性设置 SGTool）...'
+        Log '[9/11] 建立开始菜单快捷方式...'
         $smDir = Join-Path ([Environment]::GetFolderPath('CommonStartMenu')) 'Programs\搜狗输入法'
         New-Item $smDir -ItemType Directory -Force | Out-Null
         $ws = New-Object -ComObject WScript.Shell
@@ -2142,8 +2132,11 @@ function Invoke-SgSelectedInstall {
         if (-not (Test-Path $sgSet)) { $sgSet = Join-Path $verDir 'SGTool.exe' }
         if (Test-Path $sgSet) {
             $lnk = $ws.CreateShortcut((Join-Path $smDir '设置.lnk'))
-            $lnk.TargetPath = Join-Path $verDir 'SGTool.exe'
-            $lnk.Arguments='--appid=config'
+            if($isV11){$lnk.TargetPath=$sgSet}
+            else{
+                $lnk.TargetPath = Join-Path $verDir 'SGTool.exe'
+                $lnk.Arguments='--appid=config'
+            }
             $lnk.WorkingDirectory = $verDir
             $lnk.Description = '搜狗输入法原生设置面板（输入 / 皮肤等）'
             $lnk.Save()
@@ -2191,6 +2184,10 @@ function Invoke-SgSelectedInstall {
         Assert-SgRegistration
         Assert-SgFiles $change.Plan.System
         Complete-SgTransaction $tx
+        if(!$isV11 -and !$useCloud){
+            try{Log (Remove-SgCef $env:ProgramData)}
+            catch{Log ('CEF 清理未完成。'+$_.Exception.Message+' 请关闭搜狗设置后再点断网并清理。')}
+        }
         try{Disable-SgOldStartup $dest $change.Service}catch{Log ('旧启动项清理未完成 '+$_.Exception.Message)}
     } catch {
         $ok = $false
@@ -2239,7 +2236,8 @@ function Invoke-SgSelectedInstall {
             }
         }
         $checks += ,@('系统输入法架构正确（x64 / x86）', $imeOk)
-        $checks += ,@('本地属性设置 SGTool.exe', (Test-Path (Join-Path $verDir 'SGTool.exe')))
+        $panel=if($isV11){'SGMyInput.exe'}else{'SGTool.exe'}
+        $checks += ,@("本地属性设置 $panel", (Test-Path (Join-Path $verDir $panel)))
         $checks += ,@('界面模块 UIPlugin.dll', (Test-Path (Join-Path $verDir 'UIPlugin.dll')))
         $checks += ,@('官方默认皮肤 Skin.dat', (Test-Path (Join-Path $verDir 'Skin.dat')))
         $checks += ,@('本地 URL 词库 sgim_url.bin', (Test-Path (Join-Path $verDir 'sgim_url.bin')))
@@ -2327,7 +2325,7 @@ $f.Add_FormClosed({
             $tmpDir=Assert-SgPlainPath (Get-SgExpanded (Split-Path -Parent $script:Root))
             $tempParent=Get-SgExpanded $env:TEMP
         }catch{return}
-        if((Split-Path $script:Root -Leaf) -eq 'pkg' -and (Split-Path $tmpDir -Leaf) -match '^SogouAI16_pkg_[0-9a-f]{32}$' -and
+        if((Split-Path $script:Root -Leaf) -eq 'pkg' -and (Split-Path $tmpDir -Leaf) -match '^SogouAI__MAJOR___pkg_[0-9a-f]{32}$' -and
            (Split-Path $tmpDir -Parent) -eq $tempParent.TrimEnd('\')){
             try{Clear-SgSetupTemp $tmpDir}catch{Write-Warning $_.Exception.Message}
         }
