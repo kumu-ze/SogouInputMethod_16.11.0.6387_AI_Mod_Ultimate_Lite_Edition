@@ -4,14 +4,20 @@ R4 安装器维护分支 · Windows x64
 
 两个引擎版本分别为 11.0.0.4909 和 16.11.0.6387，各有无组件版和可加组件版。setup_gui.ps1 是公共模板，需要生成后编译。build_variants.py 负责填入版本、包型、图片、共用模块和脚本摘要。build_variants_11.py 与 build_variants_16.py 为兼容入口。
 
-图形安装从 Invoke-SgSelectedInstall 进入，命令行入口为 shared\install.ps1。备份、注册回读和失败恢复位于 shared\install_safety.ps1。pkg_stage_11、pkg_stage_16 保留各版注册、修复和卸载文件。生成目录和程序输入均不入库。
+图形安装从 Invoke-SgSelectedInstall 进入，命令行入口为 shared\install.ps1。Rust 安装核心位于 native\src，shared\install_safety.ps1 负责与它通信，并协调联网、注册检查和原生助手。pkg_stage_11、pkg_stage_16 保留各版注册、修复和卸载文件。生成目录和程序输入均不入库。
 
 无安装验证
 
-以下命令从仓库根目录执行。使用 Windows PowerShell 5.1 x64、Python 3.12 或更高版本及系统 tar.exe。按 .gitattributes 检出文件，避免手工转码。第一条运行临时文件与模拟对象测试，第二条生成全部四份向导。
+以下命令从仓库根目录执行。使用 Windows PowerShell 5.1 x64、Python 3.12 或更高版本及系统 tar.exe。按 .gitattributes 检出文件，避免手工转码。需要 Windows x64 Rust 工具链（2024 edition）和 Cargo。锁定依赖见 native\Cargo.lock。GNU 链接器不支持某些非 ASCII 路径时，可将 CARGO_TARGET_DIR 指向本地纯英文缓存目录。在工程根目录依次运行以下命令。
+
+cargo fmt --manifest-path native/Cargo.toml -- --check
+cargo test --locked --manifest-path native/Cargo.toml
+python -X utf8 -I -B .\源码与构建脚本\build_core.py
 
 powershell.exe -NoProfile -File .\tests\install_safety.tests.ps1
 python -X utf8 -I -B .\源码与构建脚本\build_variants.py
+
+build_core.py 将 Rust 核心放在 build_tmp\native。它用 SHA-256 替换 install_safety.ps1 中的占位符。Rust 或通信脚本改动后请重新构建、生成并编译。实际操作应使用本次构建生成的文件。
 
 界面预览
 
@@ -35,7 +41,7 @@ python -X utf8 -I -B .\源码与构建脚本\build_11_packages.py stage
 python -X utf8 -I -B .\源码与构建脚本\build_16_packages.py stage
 python -X utf8 -I -B .\源码与构建脚本\verify_r4.py .\build_tmp\R4\11.0.7z .\build_tmp\R4\16.11.7z --stage
 
---stage 会在独立临时目录组装四个包，核对所有未改动文件，并调用 tests\check_package.ps1 检查脚本语法、18 种组件组合、修复来源、系统文件摘要和注册顺序。测试只读取已生成的安装包内容，不执行输入法安装或启动原生助手。
+--stage 会在独立临时目录组装四个包，核对所有未改动文件，并调用 tests\check_package.ps1 检查脚本语法、18 种组件组合、修复来源、系统文件摘要和注册顺序。测试用本地 Rust 核心在临时目录写入真实文件，重启核心后逆序恢复。不会修改系统输入法、执行载荷程序或启动原生助手。
 
 完整构建的外部输入
 
@@ -54,5 +60,9 @@ powershell.exe -NoProfile -File .\源码与构建脚本\compile_11.ps1
 python -X utf8 -I -B .\源码与构建脚本\build_11_packages.py --output .\dist
 
 仅构建无组件版时，在 build_11_packages.py 或 build_16_packages.py 后加入 lite。不要启用 Python -O。构建结束由 7zr 和系统 tar 双解逐文件核对。16.11 仅在打包副本内改动两份 SogouPY.ime 的菜单指向，原厂签名失效。发布前在隔离系统的 32 位和 64 位窗口分别测试右键全局设置、切换和选词上屏。
+
+四种向导组装后执行 python -X utf8 -I -B .\tests\verify_dist.py .\dist --write-checksums。指定过 --output 时把 .\dist 换为目标目录。
+
+交付时把 sg-r4-core.exe 和所选向导一起交付。四种向导可共用同一次编译的核心。构建目录中若存在另一版核心，请使用新的 --output 目录。使用解包后的命令行入口时需要把同一份 sg-r4-core.exe 放在 install.ps1 旁。测试系统无需安装 Rust 工具链。
 
 共用模块位于 shared。旧版工具已移至 archive/legacy，构建不使用归档目录。

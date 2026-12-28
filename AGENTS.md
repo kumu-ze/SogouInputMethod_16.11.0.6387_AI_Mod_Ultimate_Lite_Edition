@@ -16,7 +16,11 @@
 | 向导事件、迁移、安装步骤 | `源码与构建脚本/setup_gui.ps1` 中的 `Invoke-SgSelectedInstall` 等函数 |
 | 版本、主题、资源、内嵌脚本摘要 | `源码与构建脚本/build_variants.py`，原有两个生成命令仍可使用 |
 | 命令行安装 | `源码与构建脚本/shared/install.ps1` |
-| 备份、写入、恢复、注册检查及助手顺序 | `源码与构建脚本/shared/install_safety.ps1` |
+| 文件计划、替换、备份和逐项回退 | [native/src/files.rs](native/src/files.rs) |
+| 事务记录、提交及中断恢复 | [native/src/journal.rs](native/src/journal.rs) |
+| 注册表值读写及视图选择 | [native/src/registry.rs](native/src/registry.rs) |
+| Rust 构建、接口及核心摘要 | [build_core.py](源码与构建脚本/build_core.py) 与 [接口说明](docs/RUST-CORE.md) |
+| 注册检查、调用 Rust 和原生助手顺序 | `源码与构建脚本/shared/install_safety.ps1` |
 | 防火墙、hosts、限制更新、云组件及缓存 | `shared/ime_support.ps1`、`shared/cloud_maintenance.ps1`、`shared/network_cache.ps1`，均在源码目录下 |
 | 注册、修复清单和独立卸载脚本 | `源码与构建脚本/pkg_stage_11/` 与 `pkg_stage_16/` |
 | 文件筛选、组装、打包及校验 | `源码与构建脚本/build_11_packages.py` 和 `build_16_packages.py` |
@@ -26,6 +30,8 @@
 ## 变更时要守住的行为
 
 - 支持 Windows x64 和 Windows PowerShell 5.1。按 `.gitattributes` 保留换行和 UTF-8 BOM。改动 `uninstall.ps1` 后，用工作树实际字节的 SHA-256 更新同目录 `undo_install.ps1`，重新生成向导并检查摘要。
+- Rust 核心使用标准输入输出通信，由向导核对同目录程序的 SHA-256。不要把可执行代码编码进 PowerShell，也不要为兼容旧包而跳过核心校验。不同构建使用独立的输出目录。
+- Rust 测试只在临时目录和模拟注册表上操作。改动 JSON 格式时请同时测试旧版 R4 的中断记录、缺失与已变更的备份、进程退出后恢复和重试。
 - GUI、命令行与修复入口共用同一套检查。两版都要核对 System32 和 SysWOW64 下的 IME 与代理程序，并分别读取 Registry64、Registry32 的实际注册路径。
 - 修改文件前核对来源、目标、重解析点与已有内容。备份按批次隔离，写入前记录撤销信息。失败时逆序恢复。遇到并发改动或未完成的旧重启任务时，保留现场并提示用户。
 - 在调用注册助手前验证预期联网策略。离线测试要区分策略写入、系统实际生效和抓包观察。报告观察期间的流量情况时，附上抓包或网络事件记录等证据。
@@ -37,6 +43,9 @@
 在仓库根目录按改动范围执行。详细输入和命令见[构建说明](源码与构建脚本/BUILDING.txt)。
 
 ```powershell
+cargo fmt --manifest-path native/Cargo.toml -- --check
+cargo test --locked --manifest-path native/Cargo.toml
+python -X utf8 -I -B .\源码与构建脚本\build_core.py
 powershell.exe -NoProfile -File .\tests\install_safety.tests.ps1
 python -X utf8 -I -B .\源码与构建脚本\build_variants.py
 powershell.exe -STA -NoProfile -File .\tests\preview_ui.ps1 -SaveImages

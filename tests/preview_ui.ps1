@@ -42,6 +42,7 @@ function Test-Ui([string]$v,[string]$variant) {
     $start=$text.IndexOf('# This module is embedded into setup_gui.ps1')
     $end=$text.IndexOf('$f.ResumeLayout($true)',$start)
     if($start -lt 0 -or $end -lt 0){throw 'Missing UI boundaries'}
+    $script:SgCoreExe=Join-Path $root 'build_tmp\native\sg-r4-core.exe'
     $script:phase='idle'
     $script:sgProbe=$null
     $script:runtimeWarning=''
@@ -85,6 +86,12 @@ function Test-Ui([string]$v,[string]$variant) {
         if(!$btnGo.Enabled -or !$top.Visible -or $foot.Visible -or $tools.Visible){throw 'Initial page'}
         if($IsFull -and [bool]$chkCloud.Checked -ne $isV11){throw 'Unexpected cloud default'}
         Save-View "$id-install"
+        $goodCore=$script:SgCoreExe
+        $script:SgCoreExe=Join-Path $preview 'missing-engine.exe'
+        Update-EntryButtons
+        if($btnGo.Enabled -or $installNote.Text -notmatch 'sg-r4-core'){throw 'Missing engine not reported'}
+        $script:SgCoreExe=$goodCore
+        Update-EntryButtons
         Check-SgLayout $body
         $guide=New-SgGuide
         try{

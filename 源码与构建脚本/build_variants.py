@@ -60,13 +60,15 @@ def build(major):
     version, label = PROFILES[major]
     dest = HERE.parent / 'build_tmp' / f'variant{major}'
     dest.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(HERE))
+    from build_core import checked_module
     template = source(HERE / 'setup_gui.ps1')
     ui = source(HERE / 'ui' / 'installer.ps1')
     ui = insert(ui, '__CONTROLS_CS__', source(HERE / 'ui' / 'Controls.cs'))
     template = insert(template, '# INSERT_SETUP_UI', ui)
     hashes = ';'.join(f"'{key}'='{value}'" for key, value in script_hashes(major).items())
     template = insert(template, '__SCRIPT_HASHES__', '@{' + hashes + '}')
-    template = insert(template, '# INSERT_INSTALL_SAFETY', source(SHARED / 'install_safety.ps1'))
+    template = insert(template, '# INSERT_INSTALL_SAFETY', source(checked_module()))
     tools = [source(SHARED / name) for name in ('ime_support.ps1', 'cloud_maintenance.ps1', 'network_cache.ps1')]
     tools.append("$script:SgCloudInventory=@'\n" + source(SHARED / 'cloud_inventory.json') + "\n'@")
     template = insert(template, '        # INSERT_CLOUD_TOOLS', '\n'.join(tools))

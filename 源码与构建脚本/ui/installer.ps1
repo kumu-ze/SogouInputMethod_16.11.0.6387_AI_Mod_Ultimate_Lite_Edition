@@ -85,7 +85,7 @@ $contentWidth=576
 $height=588
 $f=[Windows.Forms.Form]::new()
 $f.SuspendLayout()
-$f.Text="搜狗拼音 $short  ·  安装与维护  ·  R4"
+$f.Text="搜狗拼音 $short  ·  安装与维护  ·  R4  ·  Rust 0.3"
 $f.Font=UiFont 14
 $f.StartPosition='CenterScreen'
 $f.FormBorderStyle='FixedSingle'
@@ -112,7 +112,7 @@ try{
 }finally{$original.Dispose();$artStream.Dispose()}
 $winter=Part $art Label 23 477 230 32 'WINTER   EDITION' 11 'FFFFFF' $true
 $winter.Font=UiFont 15 $true 'Segoe UI'
-$info=Part $art Label 23 505 223 26 "R4   /   $VER   /   x64" 10 'FFFFFF'
+$info=Part $art Label 23 505 258 26 "R4   /   $VER   /   Rust 0.3" 10 'FFFFFF'
 $info.Font=UiFont 14 $false 'Segoe UI'
 $credit=Part $art LinkLabel 23 543 270 25 '插画  __CREDIT__  ↗' 9
 $credit.LinkColor=Ink 'E7EFF4'
@@ -315,7 +315,7 @@ function New-SgGuide {
     }
     $sections=@(
         @{Title='安装前';Lines=@(
-            '先保存工作，另存一份常用词库和皮肤。已有安装请点「重新检测」，核对版本和目录。遇到文件占用，关闭相关程序，必要时重启再试。'
+            '请将向导与 sg-r4-core.exe 放在同一目录。先保存工作，另存一份常用词库和皮肤。已有安装请点「重新检测」，核对版本和目录。遇到文件占用，关闭相关程序，必要时重启再试。'
             '安装会关闭搜狗进程，替换系统输入文件，更改默认输入法、防火墙和 hosts。需要逐项核对时，勾选「逐步确认安装」。'
         )}
         @{Title='联网与组件';Lines=@(

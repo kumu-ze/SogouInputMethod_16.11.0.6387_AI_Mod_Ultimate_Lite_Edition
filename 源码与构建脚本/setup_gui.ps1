@@ -27,7 +27,7 @@ function Enter-SgSetup {
 function Show-SgExistingSetup {
     try{
         $self=[Diagnostics.Process]::GetCurrentProcess()
-        $first=Get-Process | Where-Object {$_.Id -ne $self.Id -and $_.SessionId -eq $self.SessionId -and $_.MainWindowTitle -match '^搜狗拼音 (11\.0|16\.11)(?: AI魔改版\s+·\s+2026 圣诞版)?\s+·\s+安装与维护(?:\s+·\s+R[234])?$'} | Select-Object -First 1
+        $first=Get-Process | Where-Object {$_.Id -ne $self.Id -and $_.SessionId -eq $self.SessionId -and $_.MainWindowTitle -match '^搜狗拼音 (11\.0|16\.11)(?: AI魔改版\s+·\s+2026 圣诞版)?\s+·\s+安装与维护(?:\s+·\s+R[234])?(?:\s+·\s+Rust 0\.3)?$'} | Select-Object -First 1
         if($first){[void](New-Object -ComObject WScript.Shell).AppActivate($first.Id)}
     }catch{}
 }
@@ -121,6 +121,7 @@ $procs = 'SGTool','SGMyInput','SogouCloud','userNetSchedule','SogouImeBroker','S
 
 # ---- locate payload: embedded (7z appended to this exe) or folder next to this exe ----
 $exePath = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+$script:SgCoreExe = Join-Path ([IO.Path]::GetDirectoryName($exePath)) 'sg-r4-core.exe'
 $Embedded = $false
 $fs = [IO.File]::OpenRead($exePath)
 if ($fs.Length -gt 16) {
@@ -1021,6 +1022,8 @@ function Update-EntryButtons {
     elseif($kind -in 'Same','Official','OtherMod' -and $d.dest -ne $seen.Dir){$block='请点击「重新检测」回到已登记的安装位置。'}
     $stale=if($kind -in 'Same','Trace','None' -and $script:runtimeWarning){$script:runtimeWarning}else{''}
     if(!$block -and $stale -and $script:phase -eq 'reboot'){$block=$stale}
+    $missingCore=![IO.File]::Exists($script:SgCoreExe)
+    if($missingCore){$block='缺少 sg-r4-core.exe。请将同一构建的 Rust 核心和安装向导放在一起。'}
     $pendingInstall=[IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))
     if(!$block -and $pendingInstall){$block='上次安装尚未结束，请先在「维护管理」中选择「恢复中断」。'}
     $state.Text=switch($kind){
@@ -1061,7 +1064,7 @@ function Update-EntryButtons {
     }
     $script:wasStale=[bool]$stale
     Set-SgAction $btnRestrict $(if($kind -in 'Same','OtherMod' -and $e -and $seen.Version -in '11.0.0.4909','16.11.0.6387'){''}else{'请先确认本机安装的是本项目精简版。'})
-    Set-SgAction $btnRepair $repairWhy
+    Set-SgAction $btnRepair $(if($missingCore){$block}else{$repairWhy})
     Set-SgAction $btnNetwork $(if($kind -eq 'OtherMod'){"请用 $seenShort 可加组件版恢复联网。"}elseif($kind -ne 'Same' -or !$e){'请先安装本版精简版。'}else{''})
     $purgeTarget=$seen.Version+'|'+$seen.Dir
     $canPurge=($kind -in 'Same','OtherMod' -and $e -and $seen.Version -in '11.0.0.4909','16.11.0.6387' -and [IO.File]::Exists((Join-Path $seen.Dir 'SGAI-files.json')))
@@ -1069,7 +1072,7 @@ function Update-EntryButtons {
     $script:lastPurgeTarget=$purgeTarget
     $chkPurge.Enabled=[bool]$canPurge
     Set-SgAction $btnRemove $(if($kind -in 'Same','Official','OtherMod','Ambiguous'){''}else{'未找到可卸载的搜狗版本。'})
-    Set-SgAction $btnUndo $(if(!$pendingInstall){'未发现中断的安装。'})
+    Set-SgAction $btnUndo $(if($missingCore){$block}elseif(!$pendingInstall){'未发现中断的安装。'})
     Set-SgAction $btnSkins $(if($IsFull){''}else{$entryWhy})
     $toolsHint.Text=if($block){$block}elseif($kind -eq 'Official'){"已识别官方版。转换时会隔离推广、升级器和已知模型，保留用户数据。"}elseif(!$e){'安装后可打开设置和试打。灰色项目可点击查看启用方法。'}elseif($IsFull -and ($handReason -or $cloudReason)){'云组件可点「恢复联网」补回。添加手写请勾选后重新安装。'}else{'可打开设置检查候选和外观，或在上方直接试打。'}
     if(!$block -and $kind -eq 'Same' -and $script:policyHint -eq 'Restricted'){$toolsHint.Text='已阻止搜狗联网。点「恢复联网」补回云组件，再点「登录云同步」。'
@@ -1756,11 +1759,12 @@ function Invoke-SgSelectedInstall {
 "  HKLM\SOFTWARE\Classes\CLSID\{E7EA138E-...}（含 32 位视图）`n" +
 "  HKLM\SOFTWARE\WOW6432Node\SogouInput`n`n" +
 "· 不碰 HKCU 里你个人的输入习惯、皮肤、模糊音设置`n" +
-"· 全部逐项直写并回读校验（不用 .reg 导入，避免被安全软件拦）`n`n" +
+"· 由 Rust 核心逐项写入注册值，并回读校验`n`n" +
 "继续吗？"))) { return }
     $crossVersion=($sgBefore.Version -and $sgBefore.Version -ne $VER)
     $change=$null
     $tx=$null
+    Start-SgCore
     $script:runStage=0
     $planTitle.Text='安装进度'
     $script:phase='running'
@@ -2070,6 +2074,7 @@ $f.Add_FormClosed({
 try{[void]$f.ShowDialog()}
 finally{
     $script:netTimer.Stop();$script:netTimer.Dispose()
+    Stop-SgCore
     $art.BackgroundImage.Dispose();$tipEntry.Dispose();$log.Dispose()
     $f.Dispose()
     if($script:gate){$script:gate.Dispose()}

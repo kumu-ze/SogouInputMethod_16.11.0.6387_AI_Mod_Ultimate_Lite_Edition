@@ -2,9 +2,10 @@
 # No elevation, installer, real registry, network configuration or Windows files required.
 $ErrorActionPreference='Stop'
 $src=Join-Path (Split-Path $PSScriptRoot -Parent) '源码与构建脚本'
-foreach($file in 'ime_support.ps1','install_safety.ps1'){
-    . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $src "shared\$file"))))
-}
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $src 'shared\ime_support.ps1'))))
+$module=Join-Path (Split-Path $PSScriptRoot -Parent) 'build_tmp\native\install_safety.ps1'
+. ([scriptblock]::Create([IO.File]::ReadAllText($module)))
+$script:SgCoreExe=Join-Path (Split-Path $module -Parent) 'sg-r4-core.exe'
 function Check($ok,[string]$label){
     if(!$ok){throw "FAILED $label"}
     Write-Output "PASS $label"
@@ -46,6 +47,14 @@ $tmpRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $scratch=Join-Path $tmpRoot ('sg-r4-test-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
 try {
+    $realCore=$script:SgCoreExe
+    $script:SgCoreExe=Join-Path $scratch 'different.exe'
+    Expect-Error {Start-SgCore} '缺少'
+    Set-ContentText $script:SgCoreExe 'not an executable'
+    Expect-Error {Start-SgCore} '校验失败'
+    Check (!$script:SgCoreProcess -and ![IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))) 'missing and mismatched worker rejected before starting a transaction'
+    $script:SgCoreExe=$realCore
+    Check ((Invoke-SgCore $null @{Op='Version'}) -eq '0.3.0') 'native worker protocol handshake'
     $ver='16.11.0.6387'
     $target=Join-Path $scratch 'SogouInput'
     $pairs=@(foreach($i in 1..3){
@@ -86,6 +95,7 @@ try {
     $manifest=Join-Path $target 'SGAI-files.json'
     Check ([IO.File]::Exists($manifest)) 'maintenance file written'
     Set-ContentText $pairs[1].Dst 'user data'
+    Stop-SgCore
     Expect-Error {Resume-SgRollback} '保留现场'
     Check ((Read-ContentText $pairs[1].Dst) -eq 'user data' -and [IO.File]::Exists($tx.Active) -and ![IO.File]::Exists($extra.Dst) -and ![IO.File]::Exists($manifest)) 'restart recovery preserves conflicts and undoes other writes'
     Set-ContentText $pairs[1].Dst 'new2'
@@ -139,26 +149,17 @@ try {
     Undo-SgTransaction $tx
     Check (!(Get-Item -LiteralPath $existing -Force).IsReadOnly -and ![IO.File]::Exists($new)) 'existing placeholder attributes restored, new placeholder removed'
 
-    # Mock registry values only. The path is deliberately not a valid Windows registry path.
-    function Test-RegistryRecord {
-        $fake=[pscustomobject]@{Type='String';Value='previous'}
-        $flags=@{Drop=$false;Value=$fake}
-        function Read-SgValue($Path,$Name){return $flags.Value}
-        function Set-ItemProperty($LiteralPath,$Name,$Type,$Value,$ErrorAction){
-            if(!$flags.Drop){$flags.Value=[pscustomobject]@{Type=$Type;Value=$Value}}
-        }
-        $tx=New-SgTransaction $target $ver
-        Set-SgValue $tx 'TestRegistry:\input' '(default)' String 'installed'
-        Check ($flags.Value.Value -eq 'installed') 'registry value write and readback'
-        Undo-SgTransaction $tx
-        Check ($flags.Value.Value -eq 'previous') 'previous registry value restored'
-        $tx=New-SgTransaction $target $ver
-        $flags.Drop=$true
-        Expect-Error {Set-SgValue $tx 'TestRegistry:\input' '(default)' String 'ignored'} '回读'
-        Undo-SgTransaction $tx
-        Check ($flags.Value.Value -eq 'previous') 'failed registry write detected even if provider reports success'
-    }
-    Test-RegistryRecord
+    # The native unit tests inject a fake registry for write failures/recovery.
+    # Exercise the real encoding and view selection here without ever opening a registry key.
+    $base='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
+    $clsid='CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32'
+    $data=@{Type='ExpandString';Value='%SystemRoot%\中文\路径'}
+    $x64=Invoke-SgCore $null @{Op='CheckValue';Path="$base\$clsid";Data=$data}
+    $x86=Invoke-SgCore $null @{Op='CheckValue';Path="$base\WOW6432Node\$clsid";Data=$data}
+    Check ($x64.View -eq 256 -and $x86.View -eq 512 -and $x86.Data.Type -eq 'ExpandString' -and $x86.Data.Value -ceq $data.Value) 'native registry encoding and both views'
+    Expect-Error { Invoke-SgCore $null @{Op='CheckValue';Path="$base\Other";Data=$data} } '清单'
+    Expect-Error { Invoke-SgCore $null @{Op='CheckValue';Path="$base\$clsid";Data=@{Type='Binary';Value=12}} } '无效'
+    Check $true 'unknown registry types and unrelated locations rejected'
 
     function Test-NetworkRecord {
         $hostsFile=Join-Path $scratch 'test-hosts'
@@ -225,6 +226,7 @@ try {
         Check ((Read-ContentText $fake) -eq 'foreign') "$v uninstall keeps foreign content and rejects missing manifest"
     }
 } finally {
+    Stop-SgCore
     if([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($scratch)) -eq $tmpRoot -and
         [IO.Path]::GetFileName($scratch) -match '^sg-r4-test-[a-f0-9]{32}$'){
         Remove-Item -LiteralPath $scratch -Recurse -Force

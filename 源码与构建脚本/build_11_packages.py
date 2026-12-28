@@ -259,7 +259,10 @@ def stage(with_cloud_opt, scratch):
     # 安装/卸载/回退/注册表脚本（#14 产出后自动进包）
     for name in ('uninstall.ps1', 'undo_install.ps1', 'apply_reg.ps1', REPAIR):
         copy_to(os.path.join(SCRIPT_DIR, name), pkg, name)
-    for name in ('install.ps1', 'install_safety.ps1', 'ime_support.ps1', 'network_cache.ps1', 'cloud_maintenance.ps1', 'cloud_inventory.json'):
+    sys.path.insert(0, HERE)
+    from build_core import checked_module
+    copy_to(str(checked_module()), pkg, 'install_safety.ps1')
+    for name in ('install.ps1', 'ime_support.ps1', 'network_cache.ps1', 'cloud_maintenance.ps1', 'cloud_inventory.json'):
         copy_to(os.path.join(HERE, 'shared', name), pkg, name)
     copy_to(other_uninstall(), pkg, 'uninstall_other.ps1')
     print('组装：core %d / cloud %d / opt %d / 删 %d' %
@@ -450,6 +453,9 @@ def main():
         parser.error('--payload-only 需要 --output')
     output = os.path.abspath(args.output or OUT)
     os.makedirs(output, exist_ok=True)
+    sys.path.insert(0, HERE)
+    from build_core import copy_worker
+    copy_worker(output)
     for variant, wizard, with_co, out_name in TARGETS:
         if args.mode and variant != args.mode:
             continue
@@ -482,6 +488,9 @@ def merge_wizard(wizard, arc, out, pkg, want):
     source = os.path.join(WIZDIR, 'setup_gui_' + VER.split('.')[0] + '_' + kind + '.ps1')
     with open(source, 'rb') as stream:
         gui = stream.read()
+    with open(os.path.join(pkg, 'install_safety.ps1'), encoding='utf-8-sig') as core:
+        if core.read().encode('utf-8') not in gui:
+            raise ValueError('Rust 核心与向导版本不一致，请重新生成并编译向导')
     if gui not in base:
         raise ValueError('向导与生成脚本不同，请重新编译 ' + wizard)
     for name in ('uninstall.ps1', 'uninstall_other.ps1', 'undo_install.ps1', 'apply_reg.ps1', 'ime_support.ps1', REPAIR):
