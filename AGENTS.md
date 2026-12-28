@@ -12,7 +12,8 @@
 
 | 任务 | 源文件或入口 |
 | --- | --- |
-| 向导交互、迁移、安装步骤 | `源码与构建脚本/setup_gui.ps1` 中的 `Invoke-SgSelectedInstall` 等函数 |
+| 界面布局、安装说明、控件绘制 | [界面模块](源码与构建脚本/ui/)中的 installer.ps1 和 Controls.cs |
+| 向导事件、迁移、安装步骤 | `源码与构建脚本/setup_gui.ps1` 中的 `Invoke-SgSelectedInstall` 等函数 |
 | 版本、主题、资源、内嵌脚本摘要 | `源码与构建脚本/build_variants.py`，原有两个生成命令仍可使用 |
 | 命令行安装 | `源码与构建脚本/shared/install.ps1` |
 | 备份、写入、恢复、注册检查及助手顺序 | `源码与构建脚本/shared/install_safety.ps1` |
@@ -38,8 +39,11 @@
 ```powershell
 powershell.exe -NoProfile -File .\tests\install_safety.tests.ps1
 python -X utf8 -I -B .\源码与构建脚本\build_variants.py
+powershell.exe -STA -NoProfile -File .\tests\preview_ui.ps1 -SaveImages
 git diff --check
 ```
+
+界面模块只做展示和页面切换。保留安装、卸载和系统操作的确认步骤。预览测试从生成的四份向导提取界面代码，使用模拟状态。检查 build_tmp/ui-preview 下的图片时，请核对按钮是否可见、警告文字是否完整、关闭或返回时是否误选了清理资料。
 
 有两份原始发布档和本地构建输入时，继续运行完整对照。
 

@@ -9,24 +9,23 @@ import sys
 HERE = Path(__file__).resolve().parent
 SHARED = HERE / 'shared'
 PROFILES = {
-    '11': ('11.0.0.4909', '11.0', 'F1F5F8', '008878'),
-    '16': ('16.11.0.6387', '16.11', 'F2F2F9', '6A56D8'),
+    '11': ('11.0.0.4909', '11.0'),
+    '16': ('16.11.0.6387', '16.11'),
 }
 ART = {
     '11': {
-        'full': dict(w=384, tone='2B4F66', art='11_full.jpg',
+        'full': dict(anchor=.48, tone='216682', tint='EAF4FA', art='11_full.jpg',
                      credit='Pixiv 153612548', url='https://www.pixiv.net/artworks/153612548'),
-        'lite': dict(w=440, tone='5E2A34', art='11_lite.jpg',
+        'lite': dict(anchor=.74, tone='A33E5C', tint='FCF0F3', art='11_lite.jpg',
                      credit='Pixiv 153634557', url='https://www.pixiv.net/artworks/153634557'),
     },
     '16': {
-        'full': dict(w=420, tone='7E1D2B', art='16_full.jpg',
+        'full': dict(anchor=.5, tone='A42F42', tint='FCF0F1', art='16_full.jpg',
                      credit='X @SeKZpeODgeODjg', url='https://x.com/SeKZpeODgeODjg/status/2136138823830745162'),
-        'lite': dict(w=340, tone='3A2B52', art='16_lite.jpg',
+        'lite': dict(anchor=.48, tone='087764', tint='E9F6F1', art='16_lite.jpg',
                      credit='Pixiv 153682876', url='https://www.pixiv.net/artworks/153682876'),
     },
 }
-ICON_NAMES = ('gift', 'candy', 'tree', 'hat', 'star', 'ribbon', 'flake', 'bell', 'ball', 'holly', 'man')
 
 
 def source(path):
@@ -58,21 +57,22 @@ def script_hashes(major):
 
 
 def build(major):
-    version, label, background, focus = PROFILES[major]
+    version, label = PROFILES[major]
     dest = HERE.parent / 'build_tmp' / f'variant{major}'
     dest.mkdir(parents=True, exist_ok=True)
     template = source(HERE / 'setup_gui.ps1')
+    ui = source(HERE / 'ui' / 'installer.ps1')
+    ui = insert(ui, '__CONTROLS_CS__', source(HERE / 'ui' / 'Controls.cs'))
+    template = insert(template, '# INSERT_SETUP_UI', ui)
     hashes = ';'.join(f"'{key}'='{value}'" for key, value in script_hashes(major).items())
     template = insert(template, '__SCRIPT_HASHES__', '@{' + hashes + '}')
     template = insert(template, '# INSERT_INSTALL_SAFETY', source(SHARED / 'install_safety.ps1'))
     tools = [source(SHARED / name) for name in ('ime_support.ps1', 'cloud_maintenance.ps1', 'network_cache.ps1')]
     tools.append("$script:SgCloudInventory=@'\n" + source(SHARED / 'cloud_inventory.json') + "\n'@")
     template = insert(template, '        # INSERT_CLOUD_TOOLS', '\n'.join(tools))
-    icons = ';'.join(f"{n}='{image('icons/' + n + '.png')}'" for n in ICON_NAMES)
-    common = dict(VERSION=version, MAJOR=major, LABEL=label, BACKGROUND=background,
-                  FOCUS=focus, ICONS='@{' + icons + '}', BANNER=image('banner.png'))
+    common = dict(VERSION=version, MAJOR=major, LABEL=label)
     for kind, config in ART[major].items():
-        values = dict(common, WIDTH=str(config['w']), COLOR=config['tone'], CREDIT=config['credit'],
+        values = dict(common, ANCHOR=str(config['anchor']), COLOR=config['tone'], TINT=config['tint'], CREDIT=config['credit'],
                       URL=config['url'], ART=image(config['art']))
         text = insert(template, "$BuildVariant = 'full'", f"$BuildVariant = '{kind}'")
         out = re.sub(r'__([A-Z][A-Z0-9]*)__', lambda m: values[m.group(1)], text)

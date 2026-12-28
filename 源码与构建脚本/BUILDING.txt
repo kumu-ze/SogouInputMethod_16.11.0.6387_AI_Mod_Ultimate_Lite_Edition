@@ -13,6 +13,16 @@ R4 安装器维护分支 · Windows x64
 powershell.exe -NoProfile -File .\tests\install_safety.tests.ps1
 python -X utf8 -I -B .\源码与构建脚本\build_variants.py
 
+界面预览
+
+ui\installer.ps1 定义窗口、页面和说明，ui\Controls.cs 提供 WinForms 绘制控件。构建时两者一起嵌入向导，启动时通过系统 .NET Framework 编译控件，无需另装 Rust 或额外的 UI 运行库。修改界面后重新运行上面的 build_variants.py，再执行下列命令。
+
+powershell.exe -STA -NoProfile -File .\tests\preview_ui.ps1 -SaveImages
+
+该命令在屏幕外绘制窗口，将图片写入 build_tmp\ui-preview。默认覆盖四种包型，可用 -Major 11 或 -Major 16 限定版本。移除 -SaveImages 只做检查。测试提取生成向导的界面和状态函数，用模拟结果替代本机检测，不会安装或卸载输入法。
+
+发布档对照
+
 将两份原始 R4 发布档放在 build_tmp\R4 下，或替换命令中的文件路径。
 
 python -X utf8 -I -B .\源码与构建脚本\verify_r4.py .\build_tmp\R4\11.0.7z .\build_tmp\R4\16.11.7z

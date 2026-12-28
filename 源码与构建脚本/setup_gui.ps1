@@ -27,7 +27,7 @@ function Enter-SgSetup {
 function Show-SgExistingSetup {
     try{
         $self=[Diagnostics.Process]::GetCurrentProcess()
-        $first=Get-Process | Where-Object {$_.Id -ne $self.Id -and $_.SessionId -eq $self.SessionId -and $_.MainWindowTitle -match '^搜狗拼音 (11\.0|16\.11) AI魔改版\s+·\s+2026 圣诞版\s+·\s+安装与维护(?: · R[234])?$'} | Select-Object -First 1
+        $first=Get-Process | Where-Object {$_.Id -ne $self.Id -and $_.SessionId -eq $self.SessionId -and $_.MainWindowTitle -match '^搜狗拼音 (11\.0|16\.11)(?: AI魔改版\s+·\s+2026 圣诞版)?\s+·\s+安装与维护(?:\s+·\s+R[234])?$'} | Select-Object -First 1
         if($first){[void](New-Object -ComObject WScript.Shell).AppActivate($first.Id)}
     }catch{}
 }
@@ -241,161 +241,13 @@ function Resolve-DestPath([string]$raw) {
 }
 
 # ---- build form ----
-$f=New-Object Windows.Forms.Form
-$f.Text='搜狗拼音 __LABEL__ AI魔改版  ·  2026 圣诞版  ·  安装与维护 · R4'
-$f.Font=[Drawing.Font]::new('Microsoft YaHei UI',9)
-$f.StartPosition='CenterScreen'
-$f.FormBorderStyle='FixedSingle'
-$f.MaximizeBox=$false
-$f.AutoScaleMode='None'
-$f.AutoScroll=$true
-$f.BackColor=[Drawing.ColorTranslator]::FromHtml('#__BACKGROUND__')
-$f.ClientSize=[Drawing.Size]::new(740,782)
-$f.MinimumSize=[Drawing.Size]::new(600,480)
-$f.Height=[math]::Min($f.Height,[Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height-4)
-try {$f.Icon=[Drawing.Icon]::ExtractAssociatedIcon($exePath)} catch {}
-# 圣诞小图标（按钮左侧角标，白描边，深浅底都看得清）
-$xmasMotif=@{'开始安装'='gift';'重新安装'='gift';'卸载'='candy';'一键修复'='tree';'恢复中断'='hat';'重启电脑'='star';'安装说明'='ribbon';'更改目录'='ribbon';'重新检测'='flake';'输入法设置'='bell';'登录云同步'='ball';'皮肤官网'='holly';'打开手写'='man';'导入 .ssf'='holly';'本地皮肤目录'='flake';'断网并清理'='flake';'恢复联网'='star';'查看日志'='ball'}
-$script:xmasIcons=@{}
-foreach($kv in (__ICONS__).GetEnumerator()){
-    try{$script:xmasIcons[$kv.Key]=[Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($kv.Value)))}catch{}
-}
-function Ink($hex){return [Drawing.ColorTranslator]::FromHtml('#'+$hex)}
-function Part($parent,$kind,$x,$y,$w,$h,$title='',$sz=9,$color='193246',$bold=$false){
-    $c=New-Object ('Windows.Forms.'+$kind)
-    $c.SetBounds($x,$y,$w,$h)
-    $c.ForeColor=Ink $color
-    $sty=if($bold){[Drawing.FontStyle]::Bold}else{[Drawing.FontStyle]::Regular}
-    $c.Font=[Drawing.Font]::new('Microsoft YaHei UI',[single]([math]::Max([double]$sz,9.4)*1.3333),$sty,[Drawing.GraphicsUnit]::Pixel)
-    $c.Text=$title
-    if ($kind -eq 'Label') { $c.TextAlign='MiddleLeft'; $c.BackColor=[Drawing.Color]::Transparent; $c.UseMnemonic=$false }
-    if ($kind -eq 'Panel') { $c.BackColor=[Drawing.Color]::White }
-    $parent.Controls.Add($c)
-    return $c
-}
-function ActionButton($parent,$x,$y,$w,$h,$text,$style='plain'){
-    $b=Part $parent Button $x $y $w $h $text 9.5 '264860' $true
-    $b.FlatStyle='Flat';$b.FlatAppearance.BorderSize=0
-    $b.Cursor=[Windows.Forms.Cursors]::Hand
-    $b.BackColor=Ink 'E9EFF6';$b.ForeColor=Ink '203958'
-    $b.FlatAppearance.MouseOverBackColor=Ink 'D7E4F2'
-    if($style -in 'primary','danger','verified','log'){
-        $tone=switch($style){'danger'{'B3142C'}'verified'{'0B6B46'}'log'{'2A3854'}default{'9E2233'}}
-        $b.BackColor=Ink $tone;$b.ForeColor=[Drawing.Color]::White
-        $b.FlatAppearance.MouseOverBackColor=[Windows.Forms.ControlPaint]::Dark($b.BackColor,0.13)
-    }elseif($style -eq 'green'){$b.BackColor=Ink 'DCF2E4';$b.ForeColor=Ink '0A5C36'}
-    $b.UseVisualStyleBackColor=$false
-    $path=New-Object Drawing.Drawing2D.GraphicsPath
-    $path.AddArc(0,0,14,14,180,90);$path.AddArc(($w-14),0,14,14,270,90)
-    $path.AddArc(($w-14),($h-14),14,14,0,90);$path.AddArc(0,($h-14),14,14,90,90)
-    $path.CloseFigure();$b.Region=[Drawing.Region]::new($path);$path.Dispose()
-    $motif=$xmasMotif[$text]
-    if($motif -and $script:xmasIcons.ContainsKey($motif)){
-        $b.Tag=$motif
-        $b.Add_Paint({
-            param($sender,$e)
-            $img=$script:xmasIcons[$sender.Tag]
-            if($img){
-                $sz=[int][Math]::Max(12,[Math]::Min(16,$sender.Height*0.44))
-                $e.Graphics.InterpolationMode=[Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                $e.Graphics.DrawImage($img,5,[int](($sender.Height-$sz)/2),$sz,$sz)
-            }
-        })
-    }
-    return $b
-}
-function InputLine($parent,$x,$y,$w,$h,$sz){
-    $frame=Part $parent Panel $x $y $w $h
-    $frame.BackColor=Ink 'D3DFE6'
-    $inner=Part $frame Panel 1 1 ($w-2) ($h-2)
-    $tb=Part $inner TextBox 12 8 ($w-26) ($h-14) '' $sz
-    $tb.BorderStyle='None'
-    $tb.Add_Enter({$this.Parent.Parent.BackColor=Ink '__FOCUS__'})
-    $tb.Add_Leave({$this.Parent.Parent.BackColor=Ink 'D3DFE6'})
-    return $tb
-}
-$artWidth=__WIDTH__
-$accent='__COLOR__'
-$creditText='__CREDIT__'
-$creditURL='__URL__'
-$screen=[Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
-$artWidth=[Math]::Max(236,[Math]::Min([int]$artWidth,($screen.Width-774)))
-$left=$artWidth+14
-$f.ClientSize=[Drawing.Size]::new(($artWidth+728),776)
-$f.Height=[math]::Min($f.Height,($screen.Height-6))
-$f.Width=[math]::Min(($f.Width+$(if($f.ClientSize.Height -lt 776){20}else{0})),($screen.Width-6))
-$f.AutoScrollMinSize=[Drawing.Size]::new(($artWidth+728),776)
-$f.BackColor=Ink 'EFF3F7'
-$edition=if($IsFull){'可加组件版'}else{'无组件版'}
-$banner=Part $f Panel $left 8 700 56
-$bannerStream=[IO.MemoryStream]::new([Convert]::FromBase64String('__BANNER__'))
-$banner.BackgroundImage=[Drawing.Bitmap]::new($bannerStream)
-$banner.BackgroundImageLayout='Zoom'
-$banner.BackColor=Ink 'FDF9F5'
-$banner.AccessibleName='Merry Christmas 2026 · 搜狗输入法圣诞限定界面'
-$art=Part $f Panel 0 0 $artWidth 776
-$artStream=[IO.MemoryStream]::new([Convert]::FromBase64String('__ART__'))
-$art.BackgroundImage=[Drawing.Bitmap]::new($artStream)
-$art.BackgroundImageLayout='Zoom'
-$art.BackColor=Ink $accent
-$art.AccessibleName="搜狗拼音 $VER AI魔改版 $edition  祝大家2026圣诞快乐🎄"
-$credit=Part $art LinkLabel 20 718 ($artWidth-36) 42 ("背景图出处  ·  "+$creditText+"  ↗") 9
-$credit.BackColor=[Drawing.Color]::Transparent
-$credit.LinkColor=[Drawing.Color]::White
-$credit.TextAlign='MiddleLeft';$credit.LinkBehavior='HoverUnderline'
-$credit.Add_LinkClicked({try{Start-Process -FilePath $creditURL -ErrorAction Stop}catch{$status.Text=$_.Exception.Message}})
-$top=Part $f Panel $left 68 700 154
-[void](Part $top Label 18 7 216 31 '01   安装位置与组件' 11 '163649' $true)
-$state=Part $top Label 236 8 195 30 '' 9.5 $accent $true
-$state.TextAlign='MiddleRight'
-
-$btnPlan=ActionButton $top 569 7 113 30 '安装说明' quiet
-$tbDest=InputLine $top 18 46 541 36 10
-$tbDest.Text=$DefDest
-$btnBr=ActionButton $top 574 46 108 36 '更改目录'
+# INSERT_SETUP_UI
 $btnBr.Add_Click({
     $d=New-Object Windows.Forms.FolderBrowserDialog
     $d.SelectedPath=$tbDest.Text
     if ($d.ShowDialog($f) -eq 'OK') { $tbDest.Text=$d.SelectedPath }
     $d.Dispose()
 })
-$chkCloud=$null;$chkOpt=$null;$chkHand=$null
-if($IsFull){
-    $chkCloud=Part $top CheckBox 19 94 112 26 '云同步' 9.5
-    $chkCloud.Checked=$isV11
-    $chkHand=Part $top CheckBox 145 94 126 26 '手写输入' 9.5
-    $chkOpt=Part $top CheckBox 278 94 164 26 '颜文字与富输入' 9.5
-    $cloudHint=if($isV11){'含词库同步。4 个程序按系统策略联网，云候选可能上传输入。'}else{'5 个程序可按系统策略联网。同步未确认，云候选可能上传输入。'}
-    $defaultHint=if($isV11){$cloudHint}else{'默认限制联网。勾选云同步后，5 个程序按系统策略联网。'}
-    $optionHint=Part $top Label 18 119 421 23 $defaultHint 8.5 '526C7D'
-    $chkCloud.Add_CheckedChanged({
-        $optionHint.Text=if($chkCloud.Checked){$cloudHint}else{'限制已知搜狗程序联网。手写和颜文字可单独使用。'}
-    })
-}else{
-    [void](Part $top Label 18 95 418 25 '本地拼音与默认皮肤' 10 '26485C' $true)
-    [void](Part $top Label 18 119 421 22 '不安装云同步、手写和颜文字扩展。' 8.5 '526C7D')
-}
-$btnGo=ActionButton $top 449 90 131 33 '开始安装' primary
-$btnRemove=ActionButton $top 596 90 86 33 '卸载' danger
-$chkPurge=Part $top CheckBox 449 124 235 26 '删除个人本地词库等所有数据' 9.5 'A4172F'
-$chkPurge.Checked=$false
-$chkPurge.Enabled=$false
-$chkPurge.Cursor=[Windows.Forms.Cursors]::Hand
-$tools=Part $f Panel $left 348 700 81
-$btnOpenCloud=$null
-if ($IsFull) {
-    $btnOpenSet=ActionButton $tools 18 12 148 36 '输入法设置'
-    $btnOpenCloud=ActionButton $tools 190 12 148 36 '登录云同步'
-    $btnSkins=ActionButton $tools 362 12 148 36 '皮肤官网'
-    $btnHand=ActionButton $tools 534 12 148 36 '打开手写'
-}else{
-    $btnOpenSet=ActionButton $tools 18 12 320 36 '输入法设置'
-    $btnSkins=ActionButton $tools 362 12 320 36 '导入 .ssf'
-    $btnHand=$null
-}
-$trial=Part $f Panel $left 438 700 134
-[void](Part $trial Label 18 10 120 31 '03   试试打字' 11 '163649' $true)
-$btnDict=ActionButton $trial 354 9 150 31 '导入词库' quiet
 function Start-SgDictionary($entry,[string]$path){
     if(!$entry -or ![IO.File]::Exists($entry.tool)){throw '未找到搜狗工具，请先安装或修复。'}
     if(![IO.File]::Exists($path) -or !([IO.FileInfo]$path).Length){throw '请选择非空词库文件。'}
@@ -416,7 +268,7 @@ function Start-SgDictionary($entry,[string]$path){
             $arg='--appid=scdmaker -usr "'+$path+'" -s'
             if($ext -eq '.dic'){$arg+=' -g'}
             $p=Start-SgEntry $entry $entry.tool $arg -PassThru
-            $status.Text='正在转换词库，请稍候…'
+            $toolsHint.Text='正在转换词库，请稍候…'
             $btnDict.Enabled=$false
             try{
                 while(!$p.WaitForExit(80)){[Windows.Forms.Application]::DoEvents();if($f.IsDisposed){return}}
@@ -427,7 +279,7 @@ function Start-SgDictionary($entry,[string]$path){
         }elseif($ext -ne '.scel'){throw '仅支持 SCEL、TXT、Google DIC 和搜狗 BIN。'}
         Start-SgEntry $entry $entry.tool ('--appid=scdreg -add "'+$path+'"')
     }
-    $status.Text='已请求导入，请以搜狗提示为准。重复词库可选「否」保留。'
+    $toolsHint.Text='已请求导入，请以搜狗提示为准。重复词库可选「否」保留。'
 }
 $btnDict.Add_Click({
     if($script:busy){return}
@@ -441,25 +293,14 @@ $btnDict.Add_Click({
     }catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'导入词库','OK','Warning')}
     finally{$picker.Dispose()}
 })
-$localSkin=ActionButton $trial 524 9 158 31 '本地皮肤目录' quiet
 $localSkin.Add_Click({
     try{
         $dir=Get-SgSkinLocation $env:USERPROFILE
         if(![IO.Directory]::Exists($dir)){throw '还没有本地皮肤目录，请先安装一款 .ssf 皮肤后重试。'}
         Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList ('"'+$dir+'"') -ErrorAction Stop
-        $status.Text=if((Split-Path $dir -Leaf) -eq 'AllSkin'){'已打开本地皮肤目录。'}else{'检测到多个目录，请进入对应账号的 AllSkin。'}
+        $toolsHint.Text=if((Split-Path $dir -Leaf) -eq 'AllSkin'){'已打开本地皮肤目录。'}else{'检测到多个目录，请进入对应账号的 AllSkin。'}
     }catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'本地皮肤目录','OK','Warning')}
 })
-$testBox=InputLine $trial 18 45 664 39 15
-$testBox.Name='TypingTest'
-$testBox.ImeMode='On'
-$testHint=Part $trial Label 18 85 337 47 '在框中输入 nihao，按空格选「你好」。只能输入英文时，先关闭大写锁定。' 9 '4B6779'
-$editorNote=Part $trial Label 358 84 324 19 '有兴趣做皮肤的朋友可以试试我改的皮肤编辑器' 9.4 '584D77'
-$editorNote.TextAlign='MiddleRight'
-$editorLink=ActionButton $trial 444 104 238 26 '搜狗输入法皮肤编辑器现代UI版' quiet
-$editorLink.BackColor=Ink 'EEE9FF'
-$editorLink.ForeColor=Ink '55379A'
-$editorLink.FlatAppearance.MouseOverBackColor=Ink 'DED5FF'
 $editorLink.Add_Click({
     try{Start-Process -FilePath 'https://github.com/splanternQAQ/SogouImeSkinEditorModernUIVersion' -ErrorAction Stop}
     catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'打开皮肤编辑器仓库','OK','Warning')}
@@ -469,27 +310,14 @@ $testBox.Add_TextChanged({
     elseif($testBox.Text.Length){$testHint.Text='若直接出现字母，请关闭 Caps Lock，按 Win + 空格选搜狗，再轻按 Shift。';$testHint.ForeColor=Ink '875306'}
     else{$testHint.Text='输入 nihao，按空格选「你好」。安装器不会将试打内容写入日志。';$testHint.ForeColor=Ink '4B6779'}
 })
-$foot=Part $f Panel $left 578 700 146
-[void](Part $foot Label 18 11 156 36 '04   联网与修复' 11 '163649' $true)
-$btnNetwork=$null
-if($IsFull){$btnNetwork=ActionButton $foot 372 11 164 36 '恢复联网' quiet}
-$btnLog=ActionButton $foot 560 11 122 36 '查看日志' log
-$status=Part $foot Label 18 49 668 41 '打字没反应、缺少输入法或候选栏不显示时，可先修复，再回到上方试打。' 9 '4B6779'
-$status.AutoEllipsis=$true
-$btnUndo=ActionButton $foot 18 94 114 38 '恢复中断' quiet
-$chkAsk=Part $foot CheckBox 148 96 181 33 '逐步确认安装' 9 '506C7D'
-$btnRepair=ActionButton $foot 358 94 150 38 '一键修复' primary
-$btnReboot=ActionButton $foot 532 94 150 38 '重启电脑'
 $btnReboot.Add_Click({
     if([Windows.Forms.MessageBox]::Show($f,'请先保存工作。确定要在 30 秒后重启电脑吗？可用 shutdown /a 取消。','重启电脑','YesNo','Warning','Button2') -eq 'Yes'){
         & "$env:SystemRoot\System32\shutdown.exe" /r /t 30
     }
 })
-$tipEntry=New-Object Windows.Forms.ToolTip
 $log=New-Object Windows.Forms.TextBox
-$txPlan=New-Object Windows.Forms.TextBox
 $log.MaxLength=0
-$log.Multiline=$true;$txPlan.Multiline=$true
+$log.Multiline=$true
 function Show-Details([string]$title,[string]$content) {
     $dlg=[Windows.Forms.Form]::new()
     $dlg.Text=$title;$dlg.StartPosition='CenterParent';$dlg.ClientSize=[Drawing.Size]::new(648,421)
@@ -501,123 +329,6 @@ function Show-Details([string]$title,[string]$content) {
     $txt.BorderStyle='None';$txt.Font=[Drawing.Font]::new('Microsoft YaHei UI',10);$txt.Text=$content;$txt.Select(0,0)
     [void]$dlg.ShowDialog($f);$dlg.Dispose()
 }
-function Show-SgGuide {
-    $original=Get-PlanText ''
-    $lines=$original -split '\r?\n'
-    $guide=[Windows.Forms.Form]::new()
-    $guide.Text='安装说明'
-    $guide.Icon=$f.Icon
-    $guide.StartPosition='CenterParent'
-    $guide.FormBorderStyle='FixedDialog'
-    $guide.ControlBox=$false
-    $guide.ShowInTaskbar=$false
-    $guide.AutoScaleMode='None'
-    $guide.BackColor=Ink 'F2F5FA'
-    $screen=[Windows.Forms.Screen]::FromControl($f).WorkingArea
-    $gw=[Math]::Min(848,$screen.Width-36)
-    $gh=[Math]::Min(780,$screen.Height-72)
-    $guide.ClientSize=[Drawing.Size]::new($gw,$gh)
-    $guide.Tag=$false
-    $guide.Add_FormClosing({
-        param($sender,$eventArgs)
-        if(!$sender.Tag -and $eventArgs.CloseReason -ne 'WindowsShutDown'){
-            $eventArgs.Cancel=$true
-        }
-    })
-    $head=Part $guide Panel 0 0 $gw 107
-    $head.BackColor=Ink '172F46'
-    $headline=Part $head Label 25 8 ($gw-50) 44 $lines[0] 16 'FFFFFF' $true
-    $headline.UseMnemonic=$false
-    $nav=@()
-    $colors=@('126658','285DA3','965510','674799')
-    $pale=@('E2F6F0','E8F1FF','FFF2D7','F0E9FC')
-    $titles=@('无组件版','可加组件版','注意事项','常见问题')
-    $nw=[int][Math]::Floor(($gw-78)/4)
-    for($i=0;$i -lt 4;$i++){
-        $navBtn=ActionButton $head (24+($nw+10)*$i) 57 $nw 34 $titles[$i] quiet
-        $navBtn.BackColor=Ink $pale[$i]
-        $navBtn.ForeColor=Ink $colors[$i]
-        $navBtn.FlatAppearance.MouseOverBackColor=Ink 'FFFFFF'
-        $nav+=$navBtn
-    }
-    $bottom=Part $guide Panel 0 ($gh-65) $gw 65
-    $copy=ActionButton $bottom 24 13 119 38 '复制原文' quiet
-    $copy.Add_Click({
-        try{[Windows.Forms.Clipboard]::SetText($original);$this.Text='已复制'}
-        catch{$this.Text='复制失败，重试'}
-    })
-    $dismiss=ActionButton $bottom ($gw-156) 13 132 38 '关闭' primary
-    $dismiss.Add_Click({$guide.Tag=$true;$guide.Close()})
-    $viewport=Part $guide Panel 0 107 $gw ($gh-172)
-    $viewport.BackColor=$guide.BackColor
-    $viewport.AutoScroll=$true
-    $viewport.TabStop=$true
-    $viewport.SuspendLayout()
-    $cw=$gw-48-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth
-    $tw=$cw-48
-    $y=12
-    $section=-1
-    $flags=[Windows.Forms.TextFormatFlags]'WordBreak,NoPrefix,TextBoxControl'
-    foreach($line in $lines[1..($lines.Length-1)]){
-        if($line -match '^-{8,}$'){
-            if($section -ge 0){$card.Height=$cy+14;$y+=$card.Height+12}
-            $section++
-            $nav[$section].Tag=$y-12
-            $card=Part $viewport Panel 24 $y $cw 2000
-            $stripe=Part $card Panel 0 0 5 1
-            $stripe.Dock='Left'
-            $stripe.BackColor=Ink $colors[$section]
-            $sep=Part $card Label 23 0 $tw 10 $line 9 'DAE3EC'
-            $sep.Font=[Drawing.Font]::new('Consolas',7,[Drawing.GraphicsUnit]::Pixel)
-            $sep.TextAlign='MiddleCenter'
-            $cy=13
-            continue
-        }
-        if(!$line.Length){continue}
-        $pieces=@($line)
-        $bar=$line.IndexOf('/')
-        if($section -eq 3 -and $bar -gt 0){$pieces=@($line.Substring(0,$bar+1),$line.Substring($bar+1))}
-        foreach($piece in $pieces){
-            $size=11.4;$inkColor='2B4156';$strong=$false;$pad=0;$bg='';$gap=10
-            if($piece -match '^(无组件版用户|可加组件版用户|\(#)'){
-                $size=14.3;$inkColor=$colors[$section];$strong=$true
-            }elseif($piece -match '^※|^（注意'){
-                $bg=if($section -eq 0){'FDEBE9'}else{$pale[$section]}
-                $inkColor=if($section -eq 0){'9A2D35'}else{$colors[$section]}
-                $strong=$true;$pad=10
-            }elseif($piece -match '^[①②]|^默认切换'){
-                $strong=$true;$inkColor=$colors[$section]
-            }elseif($piece -match '^不对，你忘了'){
-                $inkColor='955516';$size=10.4
-            }elseif($section -eq 3 -and $piece.EndsWith('/')){
-                $strong=$true;$inkColor=$colors[3];$gap=3
-            }elseif($piece -match '^by春灯笼|^2026\.'){
-                $inkColor='61798D';$size=10;$gap=1
-            }
-            $label=Part $card Label 24 $cy $tw 30 $piece $size $inkColor $strong
-            $label.TextAlign='TopLeft'
-            $label.UseCompatibleTextRendering=$false
-            if($bg){$label.BackColor=Ink $bg;$label.Padding=[Windows.Forms.Padding]::new($pad)}
-            if($piece -match '^by春灯笼|^2026\.'){$label.TextAlign='MiddleRight'}
-            $limit=[Drawing.Size]::new(($tw-2*$pad-8),3000)
-            $extent=[Windows.Forms.TextRenderer]::MeasureText($piece,$label.Font,$limit,$flags)
-            $label.Height=$extent.Height+2*$pad+4
-            $cy+=$label.Height+$gap
-        }
-    }
-    $card.Height=$cy+14
-    $viewport.AutoScrollMinSize=[Drawing.Size]::new(0,($y+$card.Height+14))
-    $viewport.ResumeLayout($true)
-    foreach($navBtn in $nav){
-        $navBtn.Add_Click({
-            $viewport.AutoScrollPosition=[Drawing.Point]::new(0,[int]$this.Tag)
-            [void]$viewport.Focus()
-        })
-    }
-    $guide.Add_Shown({[void]$viewport.Focus()})
-    try{[void]$guide.ShowDialog($f)}finally{$guide.Dispose()}
-}
-$btnPlan.Add_Click({Show-SgGuide})
 $btnLog.Add_Click({
     $text=$log.Text
     if(!$text){$path=Join-Path $env:ProgramData 'SGAIInstall\install___MAJOR__.log'
@@ -626,10 +337,56 @@ $btnLog.Add_Click({
 })
 $script:busy=$false
 function Set-Working([bool]$on){
+    $wasBusy=$script:busy
     $script:busy=$on
-    foreach($c in @($top,$tools,$trial,$btnRepair,$btnReboot,$btnUndo,$chkAsk,$btnLog,$btnNetwork,$btnRestrict,$btnRemove,$credit,$repo)){if($c){$c.Enabled=!$on}}
+    foreach($c in @($barTop,$top,$tools,$foot,$btnLog,$credit,$repo)){
+        $c.Enabled=!$on
+    }
+    $modCheck.Enabled=!$on -and !$script:modRequest
+    $backHome.Visible=!$on
     $f.UseWaitCursor=$on
-    if(!$on){$script:sgProbe=$null;Update-EntryButtons}
+    if($on){
+        if(!$wasBusy){
+            $script:previousPage=$script:uiPage
+            Set-ActivityIcon 0xE896
+            $tipEntry.SetToolTip($summary,'')
+            if($script:phase -ne 'running'){
+                $planTitle.Text='维护进度'
+                $stepInfo.Text='正在处理'
+                $summary.Text='请等待操作完成。'
+                $lastLine.Text=''
+                $progress.Value=0
+                $progress.Style='Marquee'
+            }
+        }
+        Set-SgView 3
+        $f.Refresh()
+    }else{
+        $progress.Style='Continuous'
+        $script:sgProbe=$null
+        Update-EntryButtons
+        if($script:previousPage -eq 0){
+            switch($script:phase){
+                'done' {$planTitle.Text='安装完成';Set-ActivityIcon 0xE73E}
+                'failed' {$planTitle.Text='安装未完成';Set-ActivityIcon 0xE7BA $true}
+                'check' {$planTitle.Text='需要检查';Set-ActivityIcon 0xE7BA $true}
+                'reboot' {$planTitle.Text='需要重启';Set-ActivityIcon 0xE777 $true}
+            }
+            $backHome.Text=switch($script:phase){
+                'done' {'试试打字'}
+                'reboot' {'前往维护与重启'}
+                'failed' {'查看维护选项'}
+                'check' {'查看维护选项'}
+                default {'返回安装向导'}
+            }
+            $summary.Text=switch($script:phase){
+                'done' {'请在常用应用中试打，确认候选和上屏正常。'}
+                'reboot' {'请保存工作并重启 Windows，然后在常用应用中试打。'}
+                'failed' {'请核对日志。如有未撤销的更改，可在维护管理中恢复中断。'}
+                default {'请在日志中查看各项检查结果。'}
+            }
+        }else{Set-SgView $script:previousPage}
+    }
 }
 $f.Add_FormClosing({if($script:busy){$_.Cancel=$true}})
 
@@ -1059,9 +816,10 @@ function Set-SgHelp($Control,[string]$Text){
 function Set-SgAction($Control,[string]$Why=''){
     if(!$Control){return}
     if(!$script:disabledMap.ContainsKey($Control)){
-        $shade=Part $Control.Parent Label $Control.Left $Control.Top $Control.Width $Control.Height $Control.Text 9 '747E8C'
-        $shade.BackColor=Ink 'E1E5EB';$shade.ForeColor=Ink '646D79';if($Control.Region){$shade.Region=$Control.Region.Clone()}
-        $shade.TextAlign='MiddleCenter';$shade.Cursor=[Windows.Forms.Cursors]::Help
+        $shade=Part $Control.Parent Button $Control.Left $Control.Top $Control.Width $Control.Height $Control.Text 9 '747E8C'
+        $shade.BackColor=Ink 'F3F5F7';$shade.ForeColor=Ink '71808B'
+        $shade.Kind='disabled';$shade.Cursor=[Windows.Forms.Cursors]::Help
+        $shade.Font=$Control.Font;$shade.Glyph=$Control.Glyph;$shade.TabStop=$false
         $shade.Visible=$false
         $shade.Add_Click({$status.Text=$this.AccessibleDescription;$tipEntry.Show($this.AccessibleDescription,$this,0,$this.Height,6500)})
         $script:disabledMap[$Control]=$shade
@@ -1079,27 +837,6 @@ function Set-SgAction($Control,[string]$Why=''){
         $Control.AccessibleDescription=$Why
     }else{$Control.AccessibleDescription=$script:helpMap[$Control]}
 }
-$flow=Part $f Panel $left 231 700 108
-$planTitle=Part $flow Label 18 6 410 26 '02   核对安装计划' 10.5 '183649' $true
-$stepInfo=Part $flow Label 435 6 245 26 '等待确认' 9 $accent $true
-$stepInfo.TextAlign='MiddleRight'
-$summary=Part $flow Label 18 33 666 24 '' 9 '354D63'
-$summary.AutoEllipsis=$true
-$progress=Part $flow ProgressBar 18 62 664 6
-$progress.Minimum=0;$progress.Maximum=12
-# 圣诞绿进度条：关掉系统主题后自绘颜色
-try{
-    if(-not ('Xmas.Native' -as [type])){
-        Add-Type -Namespace Xmas -Name Native -MemberDefinition '[DllImport("uxtheme.dll",CharSet=CharSet.Unicode)] public static extern int SetWindowTheme(IntPtr h,string a,string b);[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);'
-    }
-    [void][Xmas.Native]::SetWindowTheme($progress.Handle,' ',' ')
-    [void][Xmas.Native]::SendMessage($progress.Handle,0x410,[IntPtr]0,[IntPtr]0x1E7A4B)
-}catch{}
-$lastLine=Part $flow Label 18 72 664 32 '备份原文件  →  精简程序  →  注册输入法  →  配置联网  →  试打验收' 9 '4C6479'
-$lastLine.AutoEllipsis=$true
-$toolsHint=Part $tools Label 18 49 665 26 '' 8.5 '536B7B'
-$modCheck=ActionButton $f ($left+342) 731 142 31 '检查魔改版更新' quiet
-$modCheck.ForeColor=Ink $accent
 $modApi='https://api.github.com/repos/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition'
 $modLatest='https://github.com/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition/releases/latest'
 $modTimer=[Windows.Forms.Timer]::new()
@@ -1139,7 +876,7 @@ function Stop-ModRequest {
     $modTimer.Stop()
     if($script:modClient){$script:modClient.Dispose();$script:modClient=$null}
     $script:modRequest=$null
-    if(!$modCheck.IsDisposed){$modCheck.Text='检查魔改版更新';$modCheck.Enabled=!$script:busy}
+    if(!$modCheck.IsDisposed){$modCheck.Text='检查更新';$modCheck.Enabled=!$script:busy}
 }
 $modCheck.Add_Click({
     if($script:busy -or $script:modRequest){return}
@@ -1186,15 +923,10 @@ $modTimer.Add_Tick({
     Show-ModResult $kind
 })
 $f.Add_FormClosed({Stop-ModRequest;$modTimer.Dispose()})
-$repo=Part $f LinkLabel ($left+489) 733 198 26 'GitHub 仓库 · 源码与说明  ↗' 9
-$repo.TextAlign='MiddleRight';$repo.LinkColor=Ink $accent;$repo.LinkBehavior='HoverUnderline'
 $repo.Add_LinkClicked({
     try{Start-Process -FilePath 'https://github.com/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition' -ErrorAction Stop}
     catch{$status.Text='未能打开浏览器，请检查默认浏览器设置。'}
 })
-$why=Part $f Label ($left+10) 733 330 26 '非官方精简版 · x64 · 圣诞快乐 · 悬停灰键看原因' 8.5 '53677A'
-$btnDetect=ActionButton $top 447 7 108 30 '重新检测' quiet
-$btnRestrict=ActionButton $foot 184 11 164 36 '断网并清理' green
 $script:sgProbe=$null
 $script:runStage=0
 $script:phase='idle'
@@ -1234,7 +966,7 @@ function Show-SgStep([string]$Line){
         $script:runStage=$n
         $progress.Value=[math]::Min(11,$n)
         $stepInfo.Text=if($n){"正在执行  $n / 11"}else{'正在准备'}
-        $planTitle.Text='02   安装进度'
+        $planTitle.Text='安装进度'
     }
     if($Line.Trim()){
         $lastLine.Text=$Line.Trim()
@@ -1260,7 +992,7 @@ $f.Add_Activated({
     }
 })
 function Update-SgOverview {
-    if(!$summary -or $script:busy){return}
+    if(!$summary -or $script:busy -or $script:uiPage -eq 3){return}
     $names=@('拼音双引擎','设置与皮肤')
     if($chkCloud -and $chkCloud.Checked){$names+='云同步'}
     if($chkHand -and $chkHand.Checked){$names+='手写输入'}
@@ -1289,25 +1021,34 @@ function Update-EntryButtons {
     elseif($kind -in 'Same','Official','OtherMod' -and $d.dest -ne $seen.Dir){$block='请点击「重新检测」回到已登记的安装位置。'}
     $stale=if($kind -in 'Same','Trace','None' -and $script:runtimeWarning){$script:runtimeWarning}else{''}
     if(!$block -and $stale -and $script:phase -eq 'reboot'){$block=$stale}
+    $pendingInstall=[IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))
+    if(!$block -and $pendingInstall){$block='上次安装尚未结束，请先在「维护管理」中选择「恢复中断」。'}
     $state.Text=switch($kind){
         'Official' {"已装官方版  $seenShort"}
         'Same' {"已装精简版  $seenShort"}
         'OtherMod' {"已装精简版  $seenShort"}
         'Ambiguous' {"来源待核实  $seenShort"}
         'Trace' {'仅检测到历史记录'}
-        default {if($e){"已找到  $short"}else{"尚未安装  $short"}}
+        default {if($e){"已找到  $short"}else{'未检测到已安装的搜狗输入法'}}
     }
     $btnGo.Text=if($kind -eq 'Official'){"转为 $short 精简版"}elseif($kind -eq 'Same'){'重新安装'}elseif($kind -eq 'OtherMod'){"安装 $short"}else{'开始安装'}
     $tipEntry.SetToolTip($state,($state.Text+'  '+$seen.Version+[Environment]::NewLine+$seen.Dir+[Environment]::NewLine+$seen.Reason))
     $need=if($block){$block}elseif(!$e){"需要先安装 $short，或选择已有的 SogouInput 目录。"}else{''}
     $cloudReason=if($need){$need}elseif(!$e.hasCloud -or ![IO.File]::Exists($e.sg)){'本机尚无登录组件，请先使用同版可加组件安装器点「恢复联网」。'}else{''}
     $handReason=if($need){$need}elseif(!(Test-Path -LiteralPath $e.hand -PathType Leaf)){'没有安装手写。请勾选「手写输入」并重新安装。'}else{''}
-    $repairWhy=if($kind -eq 'OtherMod'){"当前 $seenShort 的修复文件在同版本安装器内。"}elseif($kind -eq 'Official'){'当前为官方版，请先用上方按钮转为精简版。'}else{$need}
+    $repairWhy=if($kind -eq 'OtherMod'){"当前 $seenShort 的修复文件在同版本安装器内。"}elseif($kind -eq 'Official'){'当前为官方版，请先在安装向导中转为精简版。'}else{$need}
     Set-SgAction $btnGo $block
+    $installNote.ForeColor=if($block -or $stale){Ink 'A34423'}else{Ink '617482'}
+    $installNote.Text=if($block){$block}elseif($stale){$stale}
+        elseif($kind -eq 'Official'){'将保留个人词库和皮肤，并备份已识别的旧版组件。'}
+        elseif($kind -eq 'OtherMod'){'换装前请另存个人词库和皮肤，完成后重启电脑。'}
+        elseif($kind -eq 'Same'){'重装会移除未选择的组件，保留个人词库和皮肤。'}
+        else{'安装会更改系统输入服务，并将搜狗设为当前用户的默认输入法。'}
+    $tipEntry.SetToolTip($installNote,$installNote.Text)
     $entryWhy=if($e){''}else{'尚未找到安装目录。请先安装或点「重新检测」。'}
     Set-SgAction $btnOpenSet $entryWhy
-    Set-SgAction $btnOpenCloud $entryWhy
-    Set-SgAction $btnHand $entryWhy
+    Set-SgAction $btnOpenCloud $cloudReason
+    Set-SgAction $btnHand $handReason
     Set-SgAction $btnDict $entryWhy
     $testBox.Enabled=!$stale
     Set-SgAction $localSkin $stale
@@ -1328,17 +1069,16 @@ function Update-EntryButtons {
     $script:lastPurgeTarget=$purgeTarget
     $chkPurge.Enabled=[bool]$canPurge
     Set-SgAction $btnRemove $(if($kind -in 'Same','Official','OtherMod','Ambiguous'){''}else{'未找到可卸载的搜狗版本。'})
-    $pendingInstall=[IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))
     Set-SgAction $btnUndo $(if(!$pendingInstall){'未发现中断的安装。'})
     Set-SgAction $btnSkins $(if($IsFull){''}else{$entryWhy})
-    $toolsHint.Text=if($block){$block}elseif($kind -eq 'Official'){"已识别官方版。转换时会隔离推广、升级器和已知模型，保留用户数据。"}elseif(!$e){'安装后可打开设置和试打。灰色项目可点击查看启用方法。'}elseif($IsFull -and ($handReason -or $cloudReason)){'云组件可点「恢复联网」补回。添加手写请勾选后重新安装。'}else{'可打开设置检查候选和外观，或在下方直接试打。'}
+    $toolsHint.Text=if($block){$block}elseif($kind -eq 'Official'){"已识别官方版。转换时会隔离推广、升级器和已知模型，保留用户数据。"}elseif(!$e){'安装后可打开设置和试打。灰色项目可点击查看启用方法。'}elseif($IsFull -and ($handReason -or $cloudReason)){'云组件可点「恢复联网」补回。添加手写请勾选后重新安装。'}else{'可打开设置检查候选和外观，或在上方直接试打。'}
     if(!$block -and $kind -eq 'Same' -and $script:policyHint -eq 'Restricted'){$toolsHint.Text='已阻止搜狗联网。点「恢复联网」补回云组件，再点「登录云同步」。'
         if(!$IsFull){$toolsHint.Text='已阻止搜狗联网。可导入 .ssf，恢复联网请使用同版可加组件安装器。'} }
     elseif(!$block -and $kind -eq 'Same' -and $script:policyHint -eq 'Cloud'){$toolsHint.Text='已检测到云联网配置。登录、核对词库并下载皮肤后，请关闭设置并点「断网并清理」。'}
     if(!$block -and $kind -eq 'OtherMod'){$toolsHint.Text="当前 $seenShort 精简版。设置和卸载针对当前版本，换装 $short 后请重启。"}
     $tipEntry.SetToolTip($toolsHint,$toolsHint.Text)
     if($block){$status.Text=$block;$tipEntry.SetToolTip($status,$block)}
-    elseif($script:phase -eq 'idle' -and !$log.TextLength){$status.Text=if($kind -eq 'Same'){'打字异常时，请点「一键修复」。修复只使用本安装器内置文件。'}else{'首次使用请点上方安装按钮。若安装失败，点「查看日志」核对步骤和文件路径。'}}
+    elseif($script:phase -eq 'idle' -and !$log.TextLength){$status.Text=if($kind -eq 'Same'){'打字异常时，请点「一键修复」。修复只使用本安装器内置文件。'}else{'尚未检测到可维护的安装。可在安装向导中重新检测。'}}
     if($stale -and $kind -eq 'Same'){$toolsHint.Text='请先重启电脑再试打或修复。仍可查看日志或断网并清理。';$tipEntry.SetToolTip($toolsHint,$toolsHint.Text)}
     Update-SgOverview
 }
@@ -1348,8 +1088,11 @@ $btnDetect.Add_Click({
     $script:sgProbe=$null
     $script:policyHint=Get-SgPolicyHint
     Update-EntryButtons
-    Update-Plan
-    if($script:sgProbe -and !$script:wasStale){$status.Text=$script:sgProbe.Version+'  '+$script:sgProbe.Reason}
+    Update-SgOverview
+    if($script:sgProbe -and !$script:wasStale -and $btnGo.Enabled){
+        $installNote.Text='检测完成。'+$script:sgProbe.Reason
+        $tipEntry.SetToolTip($installNote,$installNote.Text)
+    }
 })
 $tbDest.Add_TextChanged({Update-EntryButtons})
 if($chkCloud){$chkCloud.Add_CheckedChanged({Update-EntryButtons})}
@@ -1537,7 +1280,7 @@ function Start-SgNetworkJob([bool]$Online){
     $pipe=$null
     try{
         Set-Working $true
-        $planTitle.Text="02   $caption"
+        $planTitle.Text="$caption"
         $stepInfo.Text='正在准备'
         $progress.Value=0;$progress.Maximum=100;$progress.Style='Marquee'
         $summary.Text='操作期间可移动窗口，请等待检查完成。'
@@ -1593,7 +1336,7 @@ function Update-SgNetworkJob {
         $stepInfo.Text=if($w.Cancelled){'已取消'}elseif($w.Error -or !$w.Verified){'未完成'}elseif($w.Partial){'部分完成 · 查看日志'}else{'完成 100%'}
         $lastLine.Text=$msg;$status.Text=$msg;$summary.Text='具体操作条目和结果请点「查看日志」。'
         $tipEntry.SetToolTip($status,$msg);$tipEntry.SetToolTip($lastLine,$msg)
-        $planTitle.Text="02   $($w.Label)"
+        $planTitle.Text="$($w.Label)"
         if($w.Error -or $w.Partial){[void][Windows.Forms.MessageBox]::Show($f,($msg+[Environment]::NewLine+$w.Failure),$w.Label,'OK','Warning')}
     }
 }
@@ -1684,23 +1427,16 @@ function Log($t) {
 }
 
 # ---- 计划文本（界面实时更新）----
-function Get-PlanText([string]$raw) {
- return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('77u/5pCc54uX6L6T5YWl5rOVQUnprZTmlLnnsr7nroDniYjlronoo4Xor7TmmI7vvJoNCi0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0NCuaXoOe7hOS7tueJiOeUqOaItw0KDQrigLvlhYjkv53lrZjkuIDkuIvlvZPliY3nmoTlt6XkvZzov5vluqbvvIznhLblkI7miormkJzni5flrpjmlrnljbjovb3lubbkuJTph43lkK/ov4flkI7lho3lvIDlp4vlronoo4XvvIjmnoHlhbbmnoHlhbbmnInlv4XopoHvvIkNCueEtuWQjuOAguOAguOAgueEtuWQjuWwsee7k+adn+S6hu+8jOaXoOe7hOS7tueJiOebtOaOpeW8gOWni+eUqOWwseWlveS6hvCfmIrihpPkuIvpnaLmmK/mg7PopoHkupHkuIrnmoTor43lupPlkoznmq7ogqTnmoTlj6/liqDnu4Tku7bniYjnlKjmiLfpnIDopoHnmoTjgIINCg0K5LiN5a+577yM5L2g5b+Y5LqG57uZ5oiR54K5c3RhcuS6hu+8jOW/q+WOu2dpdGh1YuS4iuW4ruW/meeCuXN0YXLirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZANCi0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0NCuWPr+WKoOe7hOS7tueJiOeUqOaItw0KDQrigLvku47mkJzni5fpgqPph4zojrflj5boh6rlt7HnmoTor43lupPlkoznmq7ogqQNCg0KKuaDs+imgeS4jeeisOWumOaWuemAlOW+hOWwseaLv+WIsOS6keacjeWKoeS4iueahOivjeW6k+WSjOearuiCpOaYr+S4jeWPr+iDveeahO+8jOi/memHjOWIhuS4uuS4pOS4quaDheWGte+8mg0KDQrikaDmiJHku6XliY3noa7lrp7lnKjmnKzmnLrkuIrkuIvov4fmkJzni5flrpjmlrnvvIzkuI3ku4XlnKjmnKzlnLDnlZnkuIvkuobor43lupPvvIzkuZ/kuIvovb3kuoblpb3lh6DkuKrnmq7ogqTvvIzmsqHmnInnurDmvI8NCg0K5Y246L295a6Y54mI77yI6K6w5b6X5L+d55WZ6Ieq5bex55qE5pWw5o2u77yM5LiN6KaB54K55riF6Zmk5pWw5o2u77yJ5bm25LiU6YeN5ZCv5ZCO5YaN5byA5aeL5a6J6KOF77ya55u05o6l54K55a6J6KOF77yM5a6J6KOF5aW95ZCO5L2g5YaN54K5W+mZkOWItuiBlOe9kV3vvIzohJrmnKzkvJroh6rliqjkuIrpmLLngavlopnpmZDliLboh6rliqjmm7TmlrDlkozoh6rlt7HlkI7lj7DkuIvovb3kubHkuIPlhavns5/nmoTkuJzopb/jgILvvIjlhbblrp7mnIDlkI7pg73mmK/nprvnur/niYjvvIzlsLHnnIvkvaDopoHkuI3opoHor43lupPlkoznmq7ogqTkuobvvIkNCg0K4pGh5oiR5piv55yL5Yiw6L+Z5Liq6a2U5pS554mI5rKh5bm/5ZGK5omN5oOz552A5LiL5Zue5p2l55qE77yM5pys5py65LuO5pyq5pyJ5oiR55qE55qu6IKk5ZKM6K+N5bqTDQoNCuebtOaOpeWuieijhemtlOaUueeJiOS5n+ayoemXrumimO+8jOS9huaYr+mcgOimgeS9oOWFiOeCueWHu+S6keacjeWKoei/m+ihjOWuieijhe+8jOW5tuS4lOWuieijheWlveWQjui/mOW+l+WFiOetieWQjOatpe+8iOWFtuWunui/meS4gOWwj+auteaXtumXtOWumOeJiOaQnOeLl+WwseS8muW8gOWni+S5seS4i+S4nOilv+S6hu+8jOS9huaYr+mtlOaUueeJiOeahOWuieijheWZqOS8mumZkOWItu+8iQ0K562J5Yiw6K+N5bqT5ZCM5q2l5a6M5oiQ5ZKM5L2g5LiL6L295aW95LqR56uv55qE55qu6IKk77yM5L2g5YaN54K55Ye7W+mZkOWItuiBlOe9kV3vvIzov5nmoLflsLHlvbvlupXmiormkJzni5fkuIvovb3lkozmm7TmlrDlsIHmrbvkuobjgIINCi0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0NCu+8iOazqOaEj+KYou+4j++8muS6keerr+earuiCpOacieS6m+aXtuWAmeWKoOi9veS4jeWHuuadpeaXoOmdnuS4pOenjeWPr+iDve+8muimgeS5iOWumOaWuee9keermWh0dHBzOi8vcGlueWluLnNvZ291LmNvbS9za2lucy/pobXpnaLlnY/kuobvvIzopoHkuYjmnKzlnLDpmLLngavlopnpmLvmraLkuobjgILlkI7pnaLkuIDnp43mg4XlhrXprZTmlLnniYjnmoTlronoo4Xlmajlj6/ku6XmgaLlpI3ogZTnvZHvvIkNCg0K6buY6K6k5YiH5o2i6L6T5YWl5rOV55qE5b+r5o236ZSu5pivV0lOK+epuuagvO+8jOW9k+eEtuS9oOWPr+S7peWcqOi+k+WFpeazleiuvue9rumHjOS7peWPiuezu+e7n+eahOi+k+WFpeazleiuvue9rumHjOiHquihjOabtOaUueOAgg0KLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLQ0KKCNgT+KAsinlt7Lnn6XnmoTlj6/og73lh7rnjrDnmoTpl67popjvvJoNCg0K5paH5Lu26KKr5Y2g55SoL+i/meenjeaDheWGteW+l+WNuOi9veWumOeJiOWGjemHjeWQr+WGjeWuieijhe+8jOi+k+WFpeazleWunumZheaYr+azqOWFpeS9oOiDveaJk+Wtl+eahOavj+S4queql+WPo+adpeaYvuekuuWAmemAieagj+eahCrmiYDku6XkvaDkuI3ljbjovb3kuI3ph43lkK/vvIzms6jlhaXlsLHkvJrmrovnlZnvvIzogIzkuJTlkK/nlKjmlrDnmoTms6jlhaXkuZ/mmK/ku6Xlho3mrKHnmbvlvZXkuLrliY3mj5DnmoTjgILph43lkK/op6PljYPmhIF+DQoNCuWboOS4uueUqOaIt+WQjeiiq+ezu+e7n+e8qeWGmeS6hu+8jOWvvOiHtOWuieijheWZqOayoeazleWuieijheWIsOato+ehrueahOS9jee9ri/ov5nkuKrlupTor6Xlt7Lnu4/ooqvkv67lpI3kuobvvIzkvYbmmK/op6blj5Hljp/lm6DmnInngrnmgKrvvIzluIzmnJvkvaDkuI3opoHpgYfliLANCg0K57uG6IOe6K+N5bqT5rKh5rOV5a+85YWlL+W3suS/ruWkje+8jOeOsOWcqOWPjOWHu3NjZWzmlofku7blupTor6Xpg73kvJrlvLnnqpfnhLblkI7nm7TmjqXngrnmmK/lsLHooYzkuobjgIINCg0K5omT5a2X5Y+q5pyJ6Iux5paH77yM5rKh5rOV5YiH5Lit5paHL+i/meS4quinpuWPkeadoeS7tuS5n+W+iOivoeW8gu+8jOmaj+acuuS8muWNoeWHuuadpe+8jOWlveWcqOS9oOWPquimgeWkmuWIh+WHoOasoei+k+WFpeazleWwseWkp+amgueOh+iDveino+WGs+OAgg0KDQrmiZPmuLjmiI/mg7PmiZPlrZflj5HnjrDovpPlhaXms5XlnKjpl6rng4HvvIznnIvotbfmnaXkuIDljaHkuIDljaHnmoQv6Z2e5bi457uP5YW455qE6L6T5YWl5rOV5YCZ6YCJ5qCP6Lef5ri45oiP56qX5Y+j5oqi572u6aG26Zeu6aKY77yM5peg6K665paw6ICB5ri45oiP6YO95pyJ5Y+v6IO96Kem5Y+R77yMTUPnmoTor53kvaDlj6/ku6XkuIvkuIDkuKrovpPlhaXms5Xkv67lpI3vvIzkuIDpg6jliIbmg4XlhrXkuIvlj6/ku6XpgJrov4forqnlhajlsY/nmoTmuLjmiI/lj5jmiJDnqpflj6PljJbop6PlhrPvvIzkvYbmmK/op6PlhrPkuI3kuobpgqPlsLHnnJ/msqHlip7ms5XkuobvvIzov5nkuKrmmK/ovpPlhaXms5XlkozmuLjmiI/nmoTpgILphY3pl67popjjgIINCg0K55qu6IKk55qE5ZCE56eN6ZSZ6K+v5Yqg6L29L+WcqOehruS/neearuiCpOaWh+S7tuWujOaVtOaXtui/mOWPkeeUn+i/meenjeaDheWGteeahOivneWwseW7uuiurumHjeijhei+k+WFpeazleacrOS9k+S6hu+8jOWQjOagt+W7uuiuruWNuOi9veW5suWHgOWFiO+8jOaIkeS7peWJjeinpuWPkei/h++8jOS9huaYr+S4uuS6huaQnumtlOaUueeJiOWkmuasoeWNuOi9vSvph43lkK/lsLHmsqHlho3lh7rnjrDov4fkuobjgIINCg0KYnnmmKXnga/nrLwNCjIwMjYuMTIuMjgNCg0KDQoNCg0KDQoNCg==')).TrimStart([char]0xFEFF)
-}
-function Update-Plan { $txPlan.Text = Get-PlanText $tbDest.Text;Update-SgOverview }
-
-# ---- 关键步骤确认 ----
 function Confirm-Step([string]$title, [string]$text) {
     if (-not $chkAsk.Checked) { return $true }
     $r = [System.Windows.Forms.MessageBox]::Show($text, $title, 'YesNo', 'Warning')
     return ($r -eq 'Yes')
 }
 
-$tbDest.Add_TextChanged({ Update-Plan })
 foreach ($c in @($chkCloud, $chkOpt, $chkHand)) {
-    if ($c) { $c.Add_CheckedChanged({ Update-Plan }) }
+    if ($c) { $c.Add_CheckedChanged({ Update-SgOverview }) }
 }
-Update-Plan
+Update-SgOverview
 
 function Get-SgRemoveScript([string]$Root,[string]$Version){
     if($Version -notin '11.0.0.4909','16.11.0.6387'){throw '未支持该版本，请核对安装器。'}
@@ -1991,7 +1727,7 @@ function Invoke-SgSelectedInstall {
     Update-SgRuntimeNotice
     Update-EntryButtons
     if(!$btnGo.Enabled){[void][Windows.Forms.MessageBox]::Show($f,$status.Text,'暂时无法安装','OK','Warning');return}
-    Update-Plan
+    Update-SgOverview
     $label=if($sgBefore.Kind -eq 'Official'){'官方版'}else{'精简版'}
     $prompt=if($sgBefore.Version){"本机已安装搜狗输入法 $($sgBefore.Version)（$label）。是否确定安装 $VER（$edition）？"}else{"是否确定安装搜狗输入法 $VER（$edition）？"}
     $review=$prompt+[Environment]::NewLine+[Environment]::NewLine+$summary.Text+[Environment]::NewLine+$dest+[Environment]::NewLine+[Environment]::NewLine+
@@ -2026,7 +1762,7 @@ function Invoke-SgSelectedInstall {
     $change=$null
     $tx=$null
     $script:runStage=0
-    $planTitle.Text='02   安装进度'
+    $planTitle.Text='安装进度'
     $script:phase='running'
     $script:installStep='安装准备'
     $failureText=''
@@ -2334,7 +2070,7 @@ $f.Add_FormClosed({
 try{[void]$f.ShowDialog()}
 finally{
     $script:netTimer.Stop();$script:netTimer.Dispose()
-    $art.BackgroundImage.Dispose();$artStream.Dispose()
+    $art.BackgroundImage.Dispose();$tipEntry.Dispose();$log.Dispose()
     $f.Dispose()
     if($script:gate){$script:gate.Dispose()}
 }
