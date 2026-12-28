@@ -1,19 +1,35 @@
-R2 · Windows x64 构建
+R4 · Windows x64 构建与核对
 
-在仓库根目录运行。使用 Python 3.12、Windows PowerShell 5.1、ps2exe 1.0.18、系统 tar 和 7-Zip ZS。设置 SEVEN_ZIP 指向 7z.exe（同目录需有 7z.dll 和 License.txt），SEVEN_R 指向独立版 7zr.exe。
+来源与范围
 
-外部输入须自行准备。仓库仅提供构建代码、清单与界面资源。
+11.0.0.4909 和 16.11.0.6387 各有无组件版、可加组件版。两份 setup_gui 模板由四个 R4 安装器内嵌的 PowerShell 脚本还原，沿用仓库里的 build_variants 生成器和图片。pkg_stage_11、pkg_stage_16 中的脚本与 SgDaily.html 取自相应发布包。两个向导的“开始安装”按钮调用各自模板内的 Invoke-SgSelectedInstall。修改安装逻辑时还需核对包里的独立 install.ps1。
+
+打包使用仓库原有的 Python 工程，根据 R4 文件清单调整了组装和自检。发布包中没有作者的完整 Python 工程。SgDaily.html 仅进入可加组件版，两个版本都不再附带 RepairTools。
+
+只核对 R4 源码
+
+从仓库根目录运行。建议使用 Git 检出以保留 .gitattributes 指定的换行。需要 Windows 系统 tar.exe 和 Python 3.12 或更高版本。将上游 R4 的 11.0.7z、16.11.7z 放到 build_tmp\R4\ 下，或将命令中的路径替换为实际位置。
+
+python -I -B .\源码与构建脚本\verify_r4.py .\build_tmp\R4\11.0.7z .\build_tmp\R4\16.11.7z
+
+脚本先核对发布档 SHA-256，再生成两版向导，逐字节对比四个 EXE 中的向导脚本、随包 PowerShell 脚本、云组件清单和两个可加组件版的颜文字页面。不会运行发布包中的 EXE 或 PowerShell。该命令用于比对 R4 基线，后续若主动修改脚本，出现差异属于预期。此检查不覆盖输入法程序、编译后的 EXE 外壳或安装行为。
+
+完整构建的外部输入
+
+使用 Windows PowerShell 5.1、ps2exe 1.0.18 和 7-Zip ZS。设置 SEVEN_ZIP 指向 7z.exe，SEVEN_R 指向独立版 7zr.exe。仓库不提供完整的官方程序文件。
+
 - build_tmp\base11\ 放 11.0.0.4909 官方解包树，保留版本目录、$PLUGINSDIR、$SYSDIR 和 SogouExe。
-- build_tmp\dual\sogou_pinyin_guanwang16.11.exe 放 16.11.0.6387 原包，build_tmp\dual\base16\ 放对应解包树。
-- build_tmp\pack\pkg\CEFRuntime\ 放匹配的网页运行库，DictSeed\sgim_gd_em_ext.bin 放在同级。构建脚本会校验摘要。
-- 根目录 Optional.zip 提供 HandInput\1.1.0.3449 的 13 个文件。联网组件摘要见 cloud_inventory.json。
-- 两个版本均需要 pkg_stage_11 和 pkg_stage_16。修改任一 uninstall.ps1 后同步更新两份 setup_gui 的卸载脚本 SHA-256。
+- build_tmp\dual\sogou_pinyin_guanwang16.11.exe 放 16.11.0.6387 原包，build_tmp\dual\base16\ 放对应解包树。若解包器将 $SYSDIR 命名为 $SYSTEM，请在构建副本中改回 $SYSDIR。保留 $PLUGINSDIR 中明确标注位数的 IME 文件。
+- 16.11 使用 build_tmp\pack\pkg\DictSeed\sgim_gd_em_ext.bin。可加组件版还需要 build_tmp\pack\pkg\CEFRuntime\。联网组件摘要见 cloud_inventory.json。
+- 两个可加组件版都需要手写组件。优先使用根目录 Optional.zip 中的 HandInput\1.1.0.3449。没有该 ZIP 时可使用 build_tmp\dual\base16\$Var16\HandInput_1.1.0.3449.scpf。后一种输入取自 16.11 官包，跳过 install.ini 并将 handinput.png 命名为 icon.png。两种输入均校验固定摘要。
+- 两个版本都需要 pkg_stage_11 和 pkg_stage_16。修改任一 uninstall.ps1 后，按工作树中 UTF-8 BOM、CRLF 的实际字节计算 SHA-256，同步更新两份 setup_gui 模板的 Get-SgRemoveScript。
 
-PowerShell 命令（分别将 11 换为 16 即可构建另一版）
-python .\源码与构建脚本\build_variants_11.py
+在 PowerShell 中依次运行以下命令，任一步报错时先排查。将 11 换为 16 可构建另一版。
+
+python -B .\源码与构建脚本\build_variants_11.py
 powershell.exe -NoProfile -File .\源码与构建脚本\compile_11.ps1
-python .\源码与构建脚本\build_11_packages.py --output .\dist
+python -B .\源码与构建脚本\build_11_packages.py --output .\dist
 
-每步成功后再继续。不要启用 Python -O。每版生成两个 EXE，构建结束由 7zr 和 tar 双解逐文件核对。16.11 仅在打包副本内改动两份 SogouPY.ime 的菜单指向，原厂签名失效。发布前在 32 位和 64 位窗口分别测试右键全局设置、切换和选词上屏。
+仅构建无组件版时，在 build_11_packages.py 或 build_16_packages.py 后加入 lite。不要启用 Python -O。构建结束由 7zr 和系统 tar 双解逐文件核对。16.11 仅在打包副本内改动两份 SogouPY.ime 的菜单指向，原厂签名失效。发布前在隔离系统的 32 位和 64 位窗口分别测试右键全局设置、切换和选词上屏。
 
-无版本后缀的旧向导、pkg_stage 和 patch_menu_native.py 属于历史实现，R2 不调用。旧工具只改 SGTool，无法覆盖应用内菜单。
+无版本后缀的旧向导、pkg_stage 和 patch_menu_native.py 属于历史实现，R4 不调用。

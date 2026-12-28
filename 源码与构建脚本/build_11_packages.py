@@ -177,6 +177,37 @@ def other_uninstall():
     return os.path.join(HERE, stage, 'uninstall.ps1')
 
 
+def stage_hand_input(pkg):
+    # R4 的两版手写文件一致。保留历史 Optional.zip 输入，也可直接用同版官包的组件。
+    source = os.path.join(OUT, 'Optional.zip')
+    prefix = 'HandInput/1.1.0.3449/'
+    if os.path.isfile(source):
+        if sha256(source) != 'd41711ffa54201c5c0bb951ba2b7b0e8c2d941112d23d90f4aadfa967c8aa47b':
+            raise ValueError('手写组件来源发生变化，请核对版本')
+        with zipfile.ZipFile(source) as z:
+            items = [n for n in z.namelist() if n.startswith(prefix) and not n.endswith('/')]
+            if len(set(items)) != 13 or len(items) != 13:
+                raise ValueError('手写组件清单异常')
+            for n in items:
+                z.extract(n, pkg)
+        return
+
+    source = os.path.join(OUT, 'build_tmp', 'dual', 'base16', '$Var16', 'HandInput_1.1.0.3449.scpf')
+    if sha256(source) != '10aebb02d733405e4d591c47bc916cdc456f677f7bd8130e2904fd74ac794649':
+        raise ValueError('手写组件来源发生变化，请核对版本')
+    dest = os.path.join(pkg, prefix)
+    os.makedirs(dest, exist_ok=True)
+    with zipfile.ZipFile(source) as z:
+        for n in z.namelist():
+            if n == 'install.ini':
+                continue
+            if not n or os.path.basename(n) != n or n in ('.', '..'):
+                raise ValueError('无效的手写文件名')
+            name = 'icon.png' if n == 'handinput.png' else n
+            with z.open(n) as src, open(os.path.join(dest, name), 'xb') as out:
+                shutil.copyfileobj(src, out)
+
+
 def stage(with_cloud_opt, scratch=None):
     work=os.path.realpath(WORK)
     if os.path.dirname(work)!=os.path.realpath(os.path.join(OUT,'build_tmp')) or os.path.basename(work) not in ('pack11_new','pack16_native'):
@@ -219,15 +250,8 @@ def stage(with_cloud_opt, scratch=None):
             if sha256(path).upper() != digest:
                 raise ValueError('云运行库来源发生变化：' + arc)
             copy_to(path, pkg, arc)
-        source = os.path.join(OUT, 'Optional.zip')
-        if sha256(source).lower() != 'd41711ffa54201c5c0bb951ba2b7b0e8c2d941112d23d90f4aadfa967c8aa47b':
-            raise ValueError('手写组件来源发生变化，请核对版本')
-        with zipfile.ZipFile(source) as z:
-            items = [n for n in z.namelist() if n.startswith('HandInput/1.1.0.3449/') and not n.endswith('/')]
-            if len(set(items)) != 13 or len(items) != 13:
-                raise ValueError('手写组件清单异常')
-            for n in items:
-                z.extract(n, pkg)
+        stage_hand_input(pkg)
+        copy_to(os.path.join(HERE, 'SgDaily.html'), pkg, 'Optional/RichInput/SgDaily.html')
     # 系统 IME
     for src, arc in IME_MAP:
         assert os.path.isfile(src), '缺系统 IME：' + src
@@ -237,10 +261,6 @@ def stage(with_cloud_opt, scratch=None):
         assert os.path.isfile(src), '缺 UI 宿主：' + src
         assert os.path.getsize(src) > 0, 'UI 宿主是 0 字节占位，不可进包：' + src
         copy_to(src, pkg, arc)
-    for name in ('7z.exe', '7z.dll', 'License.txt'):
-        copy_to(os.path.join(os.path.dirname(SEVEN_ZIP),name),pkg,'RepairTools/'+name)
-    with open(os.path.join(pkg,'RepairTools','Source.txt'),'w',encoding='utf-8') as out:
-        out.write('7-Zip ZS 26.05, GNU LGPL and other terms in License.txt. Source: https://github.com/mcmilk/7-Zip-zstd/releases and https://www.7-zip.org/download.html')
     # 安装/卸载/回退/注册表脚本（#14 产出后自动进包）
     if os.path.isdir(STAGE11):
         for f in os.listdir(STAGE11):
@@ -286,8 +306,14 @@ def check_content(pkg, with_cloud_opt):
             raise ValueError('运行库混入其他目录：' + f)
     for script, origin in [('uninstall.ps1', os.path.join(STAGE11,'uninstall.ps1')),
                            ('uninstall_other.ps1', other_uninstall())]:
-        if script not in want or sha256(os.path.join(pkg,script)) != sha256(origin):
+        digest = sha256(origin)
+        if script not in want or sha256(os.path.join(pkg,script)) != digest:
             raise ValueError('卸载脚本内容不符：' + script)
+        for version in ('11', '16'):
+            gui = os.path.join(HERE, 'setup_gui_' + version + '.ps1')
+            with open(gui, encoding='utf-8-sig') as f:
+                if digest not in f.read().lower():
+                    raise ValueError('请核对卸载脚本换行及向导中的摘要：' + origin + ' / ' + gui)
     leaked = names & BANNED
     assert not leaked, '黑名单文件漏进载荷：%s' % leaked
     assert not any('/AllSkin/' in f or f.startswith('AllSkin/') for f in want), 'AllSkin 漏进包'
@@ -306,7 +332,15 @@ def check_content(pkg, with_cloud_opt):
             'SysWOW64/IME/SogouPY/SogouWin10Setup.exe',
             'ProgramFiles/SogouExe/SogouExe.exe']
     need += ['ProgramFiles/%s/%s' % (VER,n) for n in CORE_REQUIRED]
-    need += ['ime_support.ps1',REPAIR,'apply_reg.ps1','RepairTools/7z.exe','RepairTools/7z.dll','RepairTools/License.txt']
+    need += ['ime_support.ps1', REPAIR, 'apply_reg.ps1', 'install.ps1', 'undo_install.ps1', 'network_cache.ps1']
+    if any(f.startswith('RepairTools/') for f in want):
+        raise ValueError('R4 已移除官包修复工具')
+    if with_cloud_opt:
+        page = 'Optional/RichInput/SgDaily.html'
+        if page not in want or sha256(os.path.join(pkg, page)) != sha256(os.path.join(HERE, 'SgDaily.html')):
+            raise ValueError('富输入页面缺失或内容不符')
+        if sum(f.startswith('HandInput/1.1.0.3449/') for f in want) != 13:
+            raise ValueError('手写组件清单异常')
     for n in need:
         assert n in want, '缺少 ' + n
     for folder, machine in [('System32', 0x8664), ('SysWOW64', 0x014c)]:

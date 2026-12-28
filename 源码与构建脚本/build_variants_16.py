@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """生成 16.11 两个变体的安装向导源码。
 
-full : $BuildVariant = 'full' → 云同步（默认勾选）+ 颜文字/富输入可选
+full : $BuildVariant = 'full' → 云同步（默认不勾选）+ 手写、颜文字/富输入可选
 lite : $BuildVariant = 'lite' → 只有安装目录，无任何可加组件
 """
 import base64, io, os, sys
