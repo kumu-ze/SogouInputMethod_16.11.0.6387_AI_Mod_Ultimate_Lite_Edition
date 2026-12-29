@@ -2,3 +2,4 @@
 /dist/
 /Optional.zip
 __pycache__/
+/native/target/

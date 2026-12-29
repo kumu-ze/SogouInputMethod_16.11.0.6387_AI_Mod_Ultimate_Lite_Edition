@@ -29,6 +29,32 @@ function Get-SgDigest([string]$Path) {
     finally { $hash.Dispose(); $file.Dispose() }
 }
 
+# 0.2 was a separate installer. Its record can block a conversion, never authorize it.
+function Get-SgLegacyRust {
+    $ProgramFiles=Split-Path -Parent (Get-SgStateRoot)
+    $file=Assert-SgLocalFile (Join-Path $ProgramFiles 'SogouLite.Rust\state-v1.json')
+    try { $raw=[IO.File]::ReadAllText($file) }
+    catch [IO.FileNotFoundException] { return }
+    catch [IO.DirectoryNotFoundException] { return }
+    try {
+        $record=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        if (!$record -or $record -is [array] -or $record.owner -isnot [string] -or $record.owner -notmatch '^[0-9a-f]{64}$' -or
+            !$record.PSObject.Properties['installed'] -or !$record.PSObject.Properties['pending']) { throw 'invalid' }
+        if ($null -ne $record.installed -and $record.installed -isnot [string]) { throw 'invalid version' }
+        $version=switch($record.installed){
+            'V11' { '11.0.0.4909' }
+            'V16' { '16.11.0.6387' }
+            default { if ($null -ne $record.installed) { throw 'unknown version' } }
+        }
+    } catch { throw '旧版 Rust 安装记录无法核实。请保留记录并用原安装器检查。' }
+    if ($null -ne $record.pending) {
+        $reason='旧版操作未完成。请先用 SogouLite-Rust-x64.exe 恢复中断，再重新检测。'
+    } elseif ($version) {
+        $reason='请用 SogouLite-Rust-x64.exe 选择「安装与维护」→「卸载」，重启后再安装。'
+    } else { return }
+    return [pscustomobject]@{Kind='LegacyRust';Version=$version;Reason=$reason}
+}
+
 function Assert-SgQueueClear {
     $key = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction Stop
     try {
@@ -42,93 +68,108 @@ function Assert-SgQueueClear {
     } finally { $key.Dispose() }
 }
 
-function Write-SgJson([string]$Path, $Value) {
-    $data = [Text.Encoding]::UTF8.GetBytes(($Value | ConvertTo-Json -Depth 8 -Compress))
-    $tmp = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-    $stream = [IO.File]::Open($tmp, 'CreateNew', 'Write', 'None')
-    try { $stream.Write($data, 0, $data.Length); $stream.Flush($true) }
-    finally { $stream.Dispose() }
-    [IO.File]::Move($tmp, $Path)
+# GUI 按需释放内置核心，命令行使用解包目录下的核心。两条路径都必须
+# 在禁止改写的文件句柄上重新校验 SHA-256，直到子进程启动后才释放。
+$script:SgCoreImage = $null
+$script:SgCoreHash = '__RUST_SHA256__'
+$script:SgCoreProcess = $null
+function Stop-SgCore {
+    $process = $script:SgCoreProcess
+    $script:SgCoreProcess = $null
+    if ($process) {
+        try {
+            $process.StandardInput.Close()
+            [void]$process.WaitForExit(5000)
+        } finally { $process.Dispose() }
+    }
+}
+
+function Start-SgCore {
+    $ErrorActionPreference = 'Stop'
+    if ($script:SgCoreProcess) {
+        if ($script:SgCoreProcess.HasExited) { throw 'Rust 安装进程已退出，请重新打开安装器并检查恢复记录。' }
+        return
+    }
+    if (![Environment]::Is64BitProcess) { throw '需要 Windows x64 进程。' }
+    if ($null -ne $script:SgCoreImage) {
+        $script:SgCoreExe = Get-SgSessionWorker
+    }
+    $exe = Assert-SgLocalFile $script:SgCoreExe
+    if (![IO.File]::Exists($exe)) { throw '未找到安装核心。请重新打开完整安装包，或重新解包后运行命令行安装。' }
+    $handle = [IO.File]::Open($exe,'Open','Read','Read')
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        if ([BitConverter]::ToString($sha.ComputeHash($handle)).Replace('-','') -cne $script:SgCoreHash) {
+            throw 'Rust 核心校验失败，操作已停止。请核对安装包版本。'
+        }
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $exe
+        $start.WorkingDirectory = [IO.Path]::GetDirectoryName($exe)
+        $start.Arguments = '--stdio-v1'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false,$true)
+        $script:SgCoreProcess = [Diagnostics.Process]::Start($start)
+    } finally { $sha.Dispose(); $handle.Dispose() }
+}
+
+function Invoke-SgCore($Tx,[hashtable]$Action) {
+    $ErrorActionPreference = 'Stop'
+    $root = Assert-SgLocalFile (Get-SgStateRoot)
+    $request = @{Root=$root;Action=$Action;Count=0;Info=$null}
+    if ($Tx) {
+        if ($Tx.Info.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
+            throw '请使用原安装账户恢复。'
+        }
+        $request.Info=$Tx.Info
+        $request.Count=[int]$Tx.Count
+    }
+    Start-SgCore
+    $json = ConvertTo-Json -InputObject $request -Compress -Depth 12
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json+[char]10)
+    $pipe = $script:SgCoreProcess.StandardInput.BaseStream
+    $pipe.Write($bytes,0,$bytes.Length)
+    $pipe.Flush()
+    $raw = $script:SgCoreProcess.StandardOutput.ReadLine()
+    if (!$raw) { throw 'Rust 安装进程意外退出。请保留备份和安装日志。' }
+    $answer = ConvertFrom-Json -InputObject $raw
+    if ($Tx -and $null -ne $answer.Count) { $Tx.Count=[int]$answer.Count }
+    if ($answer.Error) { throw $answer.Error }
+    if ($null -ne $answer.Result) { return $answer.Result }
 }
 
 function New-SgTransaction([string]$Target, [string]$Version) {
     $ErrorActionPreference = 'Stop'
-    if (![Environment]::Is64BitProcess -or $Version -notin '11.0.0.4909','16.11.0.6387') { throw '安装环境或版本不匹配。' }
     $dir = Assert-SgLocalFile $Target
-    if ([IO.Path]::GetFileName($dir) -ne 'SogouInput') { throw '请使用 SogouInput 专用目录。' }
+    $legacy=Get-SgLegacyRust
+    if($legacy){throw $legacy.Reason}
     Assert-SgQueueClear
     $root = Assert-SgLocalFile (Get-SgStateRoot)
-    [void][IO.Directory]::CreateDirectory($root)
-    $active = Assert-SgLocalFile (Join-Path $root 'active.json')
-    if ([IO.File]::Exists($active)) { throw '发现未完成的安装，请在安装向导中点「恢复中断」后再试。' }
     $id = [guid]::NewGuid().ToString('N')
-    $folder = Join-Path $root $id
-    [void][IO.Directory]::CreateDirectory($folder)
     $journal = [pscustomobject]@{
         Id=$id; Version=$Version; Target=$dir
         Sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     }
-    Write-SgJson $active $journal
-    return [pscustomobject]@{Folder=$folder; Active=$active; Info=$journal; Count=0; OldRules=@()}
+    $tx = [pscustomobject]@{
+        Folder=(Join-Path $root $id); Active=(Join-Path $root 'active.json')
+        Info=$journal; Count=0; OldRules=@()
+    }
+    Invoke-SgCore $tx @{Op='Begin'}
+    return $tx
 }
 
 function Add-SgRecord($Tx, $Record) {
-    $Tx.Count++
-    Write-SgJson (Join-Path $Tx.Folder ('{0:D6}.json' -f $Tx.Count)) $Record
+    Invoke-SgCore $Tx @{Op='Record';Data=$Record}
 }
 
 function New-SgFilePlan($Tx, $Items) {
-    $ErrorActionPreference = 'Stop'
-    $seen = @{}
-    foreach ($pair in $Items) {
-        $dst = Assert-SgLocalFile $pair.Dst
-        if ($seen.ContainsKey($dst)) { throw "重复目标 $dst" }
-        $seen[$dst] = $true
-        $src = Assert-SgLocalFile $pair.Src
-        $new = Get-SgDigest $src
-        if (!$new) { throw "缺少安装文件 $src" }
-        $old = Get-SgDigest $dst
-        if ($old -eq $new) { continue }
-        $save = [guid]::NewGuid().ToString('N') + '.bak'
-        if ($old) {
-            $backup = Join-Path $Tx.Folder $save
-            [IO.File]::Copy($dst, $backup)
-            if ((Get-SgDigest $backup) -ne $old) { throw "备份校验失败 $dst" }
-        }
-        [pscustomobject]@{Kind='File'; Dst=$dst; Src=$src; Before=$old; After=$new; Save=$save}
-    }
-}
-
-function Write-SgFile([string]$Src, [string]$Dst, [string]$Before, [string]$After) {
-    $ErrorActionPreference = 'Stop'
-    [void](Assert-SgLocalFile $Dst)
-    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Dst))
-    $tmp = $Dst + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-    try {
-        [IO.File]::Copy($Src, $tmp)
-        if ((Get-SgDigest $tmp) -ne $After) { throw "写入前校验失败 $Dst" }
-        [void](Assert-SgLocalFile $Dst)
-        if ((Get-SgDigest $Dst) -ne $Before) { throw "文件已发生变化 $Dst" }
-        if ($Before) {
-            # File.Replace requires a destination on the same volume. Do not enqueue delayed replacements.
-            [IO.File]::Replace($tmp, $Dst, $tmp + '.old')
-            if ((Get-SgDigest ($tmp + '.old')) -ne $Before) {
-                throw "替换时发生并发修改，请核对 $tmp.old"
-            }
-            [IO.File]::Delete($tmp + '.old')
-        } else { [IO.File]::Move($tmp, $Dst) }
-        if ((Get-SgDigest $Dst) -ne $After) { throw "写入后校验失败 $Dst" }
-    } finally {
-        if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) }
-    }
+    if ($Items) { Invoke-SgCore $Tx @{Op='Plan';Items=@($Items)} }
 }
 
 function Install-SgFiles($Tx, $Plan) {
-    $ErrorActionPreference = 'Stop'
-    foreach ($entry in $Plan) {
-        Add-SgRecord $Tx $entry
-        Write-SgFile $entry.Src $entry.Dst $entry.Before $entry.After
-    }
+    if ($Plan) { Invoke-SgCore $Tx @{Op='Install';Items=@($Plan)} }
 }
 
 function Get-SgSystemFiles([string]$Package, [string]$Windows) {
@@ -141,25 +182,7 @@ function Get-SgSystemFiles([string]$Package, [string]$Windows) {
 }
 
 function Assert-SgFiles($Items) {
-    foreach ($pair in $Items) {
-        $hash = Get-SgDigest (Assert-SgLocalFile $pair.Src)
-        if (!$hash -or $hash -ne (Get-SgDigest (Assert-SgLocalFile $pair.Dst))) { throw "缺少文件或内容不符 $($pair.Dst)" }
-    }
-}
-
-function Undo-SgFile($Tx, $Record) {
-    $dst = Assert-SgLocalFile $Record.Dst
-    $now = Get-SgDigest $dst
-    if ($now -eq $Record.Before) { return }
-    if ($now -ne $Record.After) { throw "文件被其他程序修改，保留现场 $dst" }
-    if ($Record.Before) {
-        if ($Record.Save -notmatch '^[a-f0-9]{32}\.bak$') { throw '备份编号无效。' }
-        $copy = Assert-SgLocalFile (Join-Path $Tx.Folder $Record.Save)
-        Write-SgFile $copy $dst $now $Record.Before
-    } else {
-        if ($Record.Placeholder) { (Get-Item -LiteralPath $dst -Force -ErrorAction Stop).IsReadOnly=$false }
-        [IO.File]::Delete($dst)
-    }
+    if ($Items) { Invoke-SgCore $null @{Op='Verify';Items=@($Items)} }
 }
 
 function New-SgPlaceholder($Tx, [string]$Path) {
@@ -175,43 +198,9 @@ function New-SgPlaceholder($Tx, [string]$Path) {
     Set-SgEmptyPlaceholder $dst
 }
 
-function Read-SgValue([string]$Path, [string]$Name) {
-    $key = Get-Item -LiteralPath $Path -ErrorAction Stop
-    try {
-        if ($key.GetValueNames() -notcontains $Name) { return $null }
-        $kind = $key.GetValueKind($Name).ToString()
-        if ($kind -notin 'String','ExpandString','DWord') { throw "注册值类型异常，保留原值 $Path $Name" }
-        return [pscustomobject]@{Type=$kind; Value=$key.GetValue($Name,$null,'DoNotExpandEnvironmentNames')}
-    } finally { $key.Dispose() }
-}
-
-function Test-SgValue($Left, $Right) {
-    if (!$Left -or !$Right) { return (!$Left -and !$Right) }
-    return ($Left.Type -eq $Right.Type -and [string]$Left.Value -ceq [string]$Right.Value)
-}
-
 function Set-SgValue($Tx, [string]$Path, [string]$Name, [string]$Type, $Value) {
-    $ErrorActionPreference = 'Stop'
     $actualName = if ($Name -eq '(default)') { '' } else { $Name }
-    $old = Read-SgValue $Path $actualName
-    $new = [pscustomobject]@{Type=$Type;Value=$Value}
-    if (Test-SgValue $old $new) { return }
-    if ($Tx) { Add-SgRecord $Tx @{Kind='Value'; Path=$Path; Name=$actualName; Before=$old; After=$new} }
-    Set-ItemProperty -LiteralPath $Path -Name $Name -Type $Type -Value $Value -ErrorAction Stop
-    if (!(Test-SgValue (Read-SgValue $Path $actualName) $new)) { throw "注册值回读不一致 $Path $Name" }
-}
-
-function Undo-SgValue($Record) {
-    $name = if ($Record.Name) { $Record.Name } else { '(default)' }
-    $current = Read-SgValue $Record.Path $Record.Name
-    if (Test-SgValue $current $Record.Before) { return }
-    if (!(Test-SgValue $current $Record.After)) { throw "注册值已经变化 $($Record.Path) $name" }
-    if ($Record.Before) {
-        Set-SgValue $null $Record.Path $name $Record.Before.Type $Record.Before.Value
-    } else {
-        Remove-ItemProperty -LiteralPath $Record.Path -Name $name -ErrorAction Stop
-        if (Read-SgValue $Record.Path $Record.Name) { throw "注册值撤销失败 $($Record.Path) $name" }
-    }
+    Invoke-SgCore $Tx @{Op='SetValue';Path=$Path;Name=$actualName;Data=@{Type=$Type;Value=$Value}}
 }
 
 function Get-SgComServer([string]$View) {
@@ -275,7 +264,7 @@ function Start-SgInstallPolicy($Tx, [string]$Target, [string]$Version, [bool]$On
 }
 
 function Complete-SgTransaction($Tx) {
-    [IO.File]::Move($Tx.Active, (Join-Path $Tx.Folder 'committed.json'))
+    Invoke-SgCore $Tx @{Op='Finish';Commit=$true}
     if ($Tx.OldRules.Count) {
         try { $Tx.OldRules | Remove-NetFirewallRule -ErrorAction Stop }
         catch { Write-Warning ('旧防火墙规则清理未完成，请检查联网设置。' + $_.Exception.Message) }
@@ -285,24 +274,20 @@ function Complete-SgTransaction($Tx) {
 function Undo-SgTransaction($Tx) {
     $ErrorActionPreference = 'Stop'
     if (!$Tx -or ![IO.File]::Exists($Tx.Active)) { return }
-    $active = [IO.File]::ReadAllText($Tx.Active) | ConvertFrom-Json
-    if ($active.Id -ne $Tx.Info.Id -or $active.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
-        throw '恢复记录或安装账户已更改。'
-    }
     $problems = @()
-    $records = Get-ChildItem -LiteralPath (Assert-SgLocalFile $Tx.Folder) -File -Force | Where-Object Name -Match '^\d{6}\.json$' | Sort-Object Name -Descending
-    foreach ($file in $records) {
+    $records = @(Invoke-SgCore $Tx @{Op='Records'})
+    foreach ($seq in $records) {
         try {
-            $entry = [IO.File]::ReadAllText((Assert-SgLocalFile $file.FullName)) | ConvertFrom-Json
+            $reply = Invoke-SgCore $Tx @{Op='Undo';Seq=$seq}
+            if ($null -eq $reply) { continue }
+            $entry = $reply.Host
             switch ($entry.Kind) {
-                File { Undo-SgFile $Tx $entry }
                 ReadOnly {
                     $dst = Assert-SgLocalFile $entry.Dst
                     $item = Get-Item -LiteralPath $dst -Force -ErrorAction Stop
                     if ($item.PSIsContainer -or $item.Length) { throw "占位文件已改变 $dst" }
                     if ($item.IsReadOnly) { $item.IsReadOnly = $false }
                 }
-                Value { Undo-SgValue $entry }
                 Key {
                     if (Test-Path -LiteralPath $entry.Path) {
                         $key = Get-Item -LiteralPath $entry.Path
@@ -332,11 +317,11 @@ function Undo-SgTransaction($Tx) {
                 }
                 default { throw '不认识的恢复记录。' }
             }
-            [IO.File]::Move($file.FullName, $file.FullName + '.reverted')
-        } catch { $problems += $file.Name + ' ' + $_.Exception.Message }
+            Invoke-SgCore $Tx @{Op='Acknowledge';Seq=$seq;Token=$reply.Token}
+        } catch { $problems += "$seq " + $_.Exception.Message }
     }
     if ($problems.Count) { throw "有未恢复的更改，已保留备份 $($Tx.Folder)。$($problems -join ' / ')" }
-    [IO.File]::Move($Tx.Active, (Join-Path $Tx.Folder 'reverted.json'))
+    Invoke-SgCore $Tx @{Op='Finish';Commit=$false}
 }
 
 function Resume-SgRollback {
@@ -347,7 +332,7 @@ function Resume-SgRollback {
     if ($info.Id -notmatch '^[a-f0-9]{32}$') { throw '未完成安装的记录无效。' }
     $folder = Assert-SgLocalFile (Join-Path $root $info.Id)
     Assert-SgQueueClear
-    Undo-SgTransaction ([pscustomobject]@{Folder=$folder;Active=$path;Info=$info})
+    Undo-SgTransaction ([pscustomobject]@{Folder=$folder;Active=$path;Info=$info;Count=0})
 }
 
 function Get-SgPlainFiles([string]$Base){
@@ -376,6 +361,10 @@ function Get-SgCopyList([string]$Pkg,[string]$Target,[string]$Version,[bool]$Clo
             [pscustomobject]@{Src=$file.FullName;Dst=$dst}
         }
     }
+    # 与卸载脚本一起纳入事务和文件清单。系统卸载入口在没有原始安装包时也能使用。
+    $core = Assert-SgLocalFile $script:SgCoreExe
+    if ((Get-SgDigest $core) -cne $script:SgCoreHash) { throw '维护核心与当前安装包不符。' }
+    [pscustomobject]@{Src=$core;Dst=(Assert-SgLocalFile (Join-Path $Target 'sg-r4-core.exe'))}
     foreach($name in 'uninstall.ps1','undo_install.ps1','apply_reg.ps1'){
         $dst=Assert-SgLocalFile (Join-Path $Target $name)
         [pscustomobject]@{Src=(Join-Path $Pkg $name);Dst=$dst}
@@ -417,6 +406,11 @@ function New-SgInstallPlan($Tx, [string]$Package, [bool]$Cloud, [bool]$Opt, [boo
     # Prepare both sets in full before stopping any process or changing the existing installation.
     $imePlan = @(New-SgFilePlan $Tx $system)
     $appPlan = @(New-SgFilePlan $Tx $items)
+    foreach ($change in $appPlan) {
+        if ($change.Src -eq $script:SgCoreExe -and $change.After -cne $script:SgCoreHash) {
+            throw '生成安装计划期间维护核心已变化。'
+        }
+    }
     if ($script:SgScriptHashes) {
         foreach ($item in $appPlan) {
             if ([IO.Path]::GetExtension($item.Src) -ne '.ps1') { continue }
