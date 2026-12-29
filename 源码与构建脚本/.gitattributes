@@ -1,2 +1,8 @@
-pkg_stage_11/uninstall.ps1 -text
-pkg_stage_16/uninstall.ps1 -text
+# GUI templates are expanded with universal newlines. Payloads retain R4 byte formats.
+setup_gui.ps1 text eol=lf
+pkg_stage_11/*.ps1 text eol=crlf
+pkg_stage_16/*.ps1 text eol=crlf
+shared/cloud_inventory.json text eol=lf
+shared/SgDaily.html text eol=crlf
+shared/*.ps1 text eol=crlf
+shared/cloud_maintenance.ps1 text eol=lf

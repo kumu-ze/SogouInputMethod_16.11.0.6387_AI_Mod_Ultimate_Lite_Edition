@@ -6,14 +6,14 @@
 #  默认保留个人资料。仅由安装器的清除确认交互传入本次已确认的目录和版本。
 # ============================================================
 #Requires -RunAsAdministrator
-param([string]$Dest, [switch]$Quiet, [switch]$PurgeData, [string]$ConfirmedTarget)
+param([string]$Dest, [switch]$Quiet, [switch]$PurgeData, [string]$ConfirmedTarget, [switch]$FromWizard)
 $ErrorActionPreference = 'Continue'
 $currentVersion=(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\SogouInput' -ErrorAction SilentlyContinue).Version
 if($currentVersion -and $currentVersion -ne '11.0.0.4909'){throw '本机已切换版本，请使用当前版本的卸载程序。'}
 
 Write-Host '即将卸载搜狗输入法 11.0 AI魔改精简版（程序、系统文件、注册表、防火墙规则、hosts 断网块）。'
 if($PurgeData){
-    if(!$Quiet -or !$Dest -or !$ConfirmedTarget){throw '清除资料须在安装器里勾选并确认。'}
+    if(!$FromWizard -or !$Quiet -or !$Dest -or !$ConfirmedTarget){throw '清除资料须在安装器里勾选并确认。'}
     Write-Host '已确认清除当前用户和本输入法的共享资料。'
 }else{Write-Host '保留本地资料，另存 Skins 下的 .ssf。卸载后请核对默认输入法。'}
 if (-not $Quiet) {
@@ -51,6 +51,7 @@ function Get-SgCefManifest {
 function Remove-SgDataTree([string]$Root){
     $ErrorActionPreference='Stop'
     $rootPath=Get-SgLocalPath $Root
+    if([IO.Path]::GetFileName($rootPath) -notin 'SogouPY','SogouPY.users','SogouPenSgim','SogouCloudLite','SogouInput','Skins','AllSkin','UserData'){throw '拒绝清理非搜狗数据目录。'}
     if(![IO.Directory]::Exists($rootPath)){return}
     $stack=New-Object 'System.Collections.Generic.Stack[string]'
     $dirs=New-Object 'System.Collections.Generic.Stack[string]'
@@ -81,7 +82,7 @@ function Remove-SgPersonalData([string]$Target,[string]$Version){
     if(!$profile -or !$shared -or !$roaming -or !$local){throw '无法核对当前用户数据位置'}
     $paths=@("$profile\AppData\LocalLow\SogouPY","$profile\AppData\LocalLow\SogouPY.users",
         "$roaming\SogouPenSgim","$local\SogouCloudLite","$local\SogouPY","$roaming\SogouPY",
-        "$shared\SogouInput","$shared\SGAIInstall\Backup\Skins",
+        "$shared\SogouInput",
         "$Target\Skins","$Target\AllSkin","$Target\UserData",
         "$Target\$Version\Skins","$Target\$Version\AllSkin","$Target\$Version\UserData")
     foreach($path in $paths){
@@ -148,8 +149,9 @@ function Get-SgRemovalRoot([string]$Requested,[string]$Version){
 function Remove-SgRecordedFiles([string]$Target,[string]$Version,[switch]$CheckOnly){
     $ErrorActionPreference='Stop'
     $dir=Get-SgLocalPath $Target
+    if([IO.Path]::GetFileName($dir) -ne 'SogouInput' -or $Version -notin '11.0.0.4909','16.11.0.6387'){throw '只允许清理已登记版本的 SogouInput 专用目录。'}
     $file=Get-SgLocalPath (Join-Path $dir 'SGAI-files.json')
-    if(![IO.File]::Exists($file)){Write-Warning '没有找到文件清单，保留程序目录，请自行核对。';return}
+    if(![IO.File]::Exists($file)){throw '没有找到文件清单，已停止卸载。请先核对安装记录。'}
     $record=[IO.File]::ReadAllText($file)|ConvertFrom-Json
     if($record.Version -ne $Version -or $record.Location -ne $dir -or !$record.Items){throw '清单与安装位置不匹配，保留原文件。'}
     $remove=@()
@@ -183,15 +185,73 @@ function Remove-SgMenuLinks([string]$Target,[string]$Version){
     $sm=Join-Path ([Environment]::GetFolderPath('CommonStartMenu')) 'Programs\搜狗输入法'
     if(![IO.Directory]::Exists($sm)){return}
     $shell=New-Object -ComObject WScript.Shell
-    foreach($name in '设置.lnk','登录云同步.lnk','手写输入.lnk'){
+    foreach($name in '设置.lnk','登录云同步.lnk','手写输入.lnk','搜狗富输入 · 颜文字与符号.lnk'){
         $path=Get-SgLocalPath (Join-Path $sm $name)
         if(![IO.File]::Exists($path)){continue}
         $to=$shell.CreateShortcut($path).TargetPath
+        if($name -eq '搜狗富输入 · 颜文字与符号.lnk'){
+            if($to -eq "$Target\$Version\RichInput\SgDaily.html"){[IO.File]::Delete($path)}
+            continue
+        }
         if($to -in @("$Target\$Version\SGMyInput.exe","$Target\$Version\SGTool.exe","$Target\Components\HandInput\1.1.0.3449\handinput.exe")){[IO.File]::Delete($path)}
     }
     try{[IO.Directory]::Delete($sm,$false)}catch{}
 }
 
+function Assert-SgQueueClear {
+    $key = Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction Stop
+    try {
+        foreach ($field in 'PendingFileRenameOperations','PendingFileRenameOperations2') {
+            foreach ($entry in $key.GetValue($field)) {
+                if ($entry -match '\\(?:System32|SysWOW64)\\(?:Sogou(?:PY|TSF)\.ime|IME\\SogouPY\\Sogou(?:ImeBroker|Win10Setup)\.exe)$|\\SGAIInstall\\Pending\\') {
+                    throw '有未完成的搜狗重启任务。请保存工作并重启后重试，本次未改动队列。'
+                }
+            }
+        }
+    } finally { $key.Dispose() }
+}
+
+function Get-SgSystemHashes {
+    # R4 full and lite share these files. The broker is shipped once, then copied to both locations.
+    return @{
+        'SysWOW64\IME\SogouPY\SogouImeBroker.exe'='095ed3a24dae251b4eddf42dda41a17254fb09c4f8bd9701a43ec5af69bb645b'
+        'SysWOW64\IME\SogouPY\SogouWin10Setup.exe'='2fe990a8e9ff50dac13caab499bcf22f373868d181e6a0d949d7750dcaca18c1'
+        'SysWOW64\SogouPY.ime'='3daef253d69632c17f0fc7faeab471a76336349c1ed29a08cd1d20c4cfcc0087'
+        'SysWOW64\SogouTSF.ime'='f3e0f6c64fd7fad1db73dd34dce86fa6ec6e1d028496553a1343c4ae2e00d31a'
+        'System32\IME\SogouPY\SogouImeBroker.exe'='095ed3a24dae251b4eddf42dda41a17254fb09c4f8bd9701a43ec5af69bb645b'
+        'System32\IME\SogouPY\SogouWin10Setup.exe'='2fe990a8e9ff50dac13caab499bcf22f373868d181e6a0d949d7750dcaca18c1'
+        'System32\SogouPY.ime'='d936f9f60e8a570f5e0b62093f2db7158866895ae626c1527342448f87887a6e'
+        'System32\SogouTSF.ime'='955e9b58190d69fae0d327e69410f942d4224443de3c4790c36a5b6c678f3684'
+    }
+}
+
+function Remove-SgSystemFiles([string]$Windows) {
+    $ErrorActionPreference='Stop'
+    $hashes=Get-SgSystemHashes
+    foreach($rel in $hashes.Keys){
+        $path=Get-SgLocalPath (Join-Path $Windows $rel)
+        if(![IO.File]::Exists($path)){continue}
+        try{
+            if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hashes[$rel]){
+                Write-Warning "保留已更改的系统文件 $path"
+                continue
+            }
+            [IO.File]::Delete($path)
+        }catch{Write-Warning "文件被占用或无法核对，已保留 $path"}
+    }
+}
+
+if(![Environment]::Is64BitProcess){throw '请从 64 位 Windows PowerShell 运行卸载。'}
+$gate=$null
+try {
+    if(!$FromWizard){
+        $created=$false
+        $gate=[Threading.Mutex]::new($false,'Global\SogouLite.SGAI.Setup.v7',[ref]$created)
+        if(!$created){throw '安装器或维护工具已打开。'}
+    }
+    $state=Get-SgLocalPath (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'SogouAI.InstallState\active.json')
+    if([IO.File]::Exists($state)){throw '请先在安装向导中恢复上次中断的安装。'}
+    Assert-SgQueueClear
 $sgVersion='11.0.0.4909'
 $sgDir=Get-SgRemovalRoot $Dest $sgVersion
 if($PurgeData){
@@ -211,7 +271,7 @@ $procs = 'SGTool','SGMyInput','SogouCloud','userNetSchedule','SogouImeBroker','S
          'SGSmartAssistant','SGWebRender','screencapture','SogouToolkits','handinput','SogouWin10Setup'
 $sgSession=[Diagnostics.Process]::GetCurrentProcess().SessionId
 Get-Process -Name $procs -ErrorAction SilentlyContinue | Where-Object {
-    $_.Path -and ($_.Path.StartsWith($sgDir+'\',[StringComparison]::OrdinalIgnoreCase) -or
+    $_.SessionId -eq $sgSession -and $_.Path -and ($_.Path.StartsWith($sgDir+'\',[StringComparison]::OrdinalIgnoreCase) -or
     $_.Path -in @("$env:SystemRoot\System32\IME\SogouPY\SogouImeBroker.exe","$env:SystemRoot\SysWOW64\IME\SogouPY\SogouImeBroker.exe") -or
     ($_.Name -eq 'ctfmon' -and $_.SessionId -eq $sgSession))
 } | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -224,192 +284,76 @@ try {
     foreach ($lg in $list) {
         $tips = $lg.InputMethodTips
         for ($i = $tips.Count - 1; $i -ge 0; $i--) {
-            if ($tips[$i] -match 'E7EA138E') { $tips.Remove($tips[$i]); $changed = $true }
+            if ($tips[$i] -eq '0804:{E7EA138E-69F8-11D7-A6EA-00065B844310}{E7EA138F-69F8-11D7-A6EA-00065B844311}') { $tips.Remove($tips[$i]); $changed = $true }
         }
     }
     if ($changed) { Set-WinUserLanguageList $list -Force -ErrorAction Stop; Write-Host '已从输入法列表移除搜狗。' }
 } catch { Write-Host ('  输入法列表处理失败：' + $_.Exception.Message) -ForegroundColor Yellow }
 
 # ---- 3. 系统 IME 还原：有备份还原备份；无备份（全新安装）删除我们装的文件 ----
-Write-Host '[3/7] 还原或移除系统输入文件。'
-$bakDir = Join-Path $env:ProgramData 'SGAIInstall\Backup'
-Get-Process ctfmon -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sgSession | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 1200
-foreach ($pair in @(
-    @('System32','SogouPY.ime'),  @('System32','SogouTSF.ime'),
-    @('SysWOW64','SogouPY.ime'),  @('SysWOW64','SogouTSF.ime'))) {
-    $live = Join-Path (Join-Path $env:SystemRoot $pair[0]) $pair[1]
-    if (-not (Test-Path $live)) { continue }
-    $bk = Join-Path $bakDir ($pair[0] + '_' + $pair[1])
-    if (Test-Path $bk) {
-        try {
-            $movedOld = $live + '.sgai_old_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-            Move-Item -LiteralPath $live -Destination $movedOld -Force -ErrorAction Stop
-            Copy-Item $bk $live -Force -ErrorAction Stop
-            $same = ((Get-Item $live).Length -eq (Get-Item $bk).Length) -and
-                    ((Get-FileHash $live -Algorithm SHA256).Hash -eq (Get-FileHash $bk -Algorithm SHA256).Hash)
-            if (-not $same) { throw '还原后校验不一致' }
-            Remove-Item -LiteralPath $movedOld -Force -ErrorAction SilentlyContinue
-            Write-Host ('  已从备份还原：' + $live)
-        } catch {
-            try { if ($movedOld -and (Test-Path $movedOld)) { Move-Item -LiteralPath $movedOld -Destination $live -Force -ErrorAction Stop } } catch { }
-            Write-Host ('  [提示] 还原失败（被占用，重启后再试）：' + $live) -ForegroundColor Yellow
-        }
-    } else {
-        # 全新安装场景：系统里原本没有这些文件，是我们装的 → 改名挪开，重启后清
-        $moved = $live + '.removed.' + [guid]::NewGuid().ToString('N')
-        Move-Item -LiteralPath $live -Destination $moved -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $live) {Write-Warning ('系统文件仍被占用，请重启后核对 '+$live)}
-        if (Test-Path $moved) {
-            Remove-Item -LiteralPath $moved -Force -ErrorAction SilentlyContinue
-            if (Test-Path $moved) { Write-Host ('  被占用，重启后清理：' + $moved) -ForegroundColor Yellow }
-            else { Write-Host ('  已移除本包安装的文件：' + $live) }
-        }
-    }
-}
-$sgKnownBrokers=@{'SogouWin10Setup.exe'='2fe990a8e9ff50dac13caab499bcf22f373868d181e6a0d949d7750dcaca18c1';'SogouImeBroker.exe'='095ed3a24dae251b4eddf42dda41a17254fb09c4f8bd9701a43ec5af69bb645b'}
-# 只移除安装器复制到系统输入目录的两个文件，保留其他内容。
-foreach ($bd in @("$env:SystemRoot\System32\IME\SogouPY", "$env:SystemRoot\SysWOW64\IME\SogouPY")) {
-    if (![IO.Directory]::Exists($bd)){continue}
-    foreach($name in 'SogouImeBroker.exe','SogouWin10Setup.exe'){
-        try {
-            $path=Get-SgLocalPath (Join-Path $bd $name)
-            if([IO.File]::Exists($path)){
-                if((Get-FileHash -LiteralPath $path).Hash -ne $sgKnownBrokers[$name]){Write-Warning ('其他版本的文件已保留 '+$path);continue}
-                [IO.File]::Delete($path)
-            }
-        }catch{Write-Warning ('系统辅助文件未删除 '+$name+' '+$_.Exception.Message)}
-    }
-    try{[IO.Directory]::Delete((Get-SgLocalPath $bd),$false)}catch{}
-}
-# MoveFileEx 的待处理内容必须按源与目标成对保留。空目标代表删除。
-function Get-SgPendingValue {
-    $path='SYSTEM\CurrentControlSet\Control\Session Manager'
-    $key=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path,$false)
-    if(!$key){throw '未能读取重启队列。'}
-    try{
-        $name='PendingFileRenameOperations'
-        $list=$key.GetValue($name,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        if($null -eq $list){return [pscustomobject]@{Present=$false;Values=[string[]]@()}}
-        if($list -isnot [string[]] -or $key.GetValueKind($name) -ne [Microsoft.Win32.RegistryValueKind]::MultiString){throw '重启队列类型异常。'}
-        return [pscustomobject]@{Present=$true;Values=$list}
-    }finally{$key.Dispose()}
-}
-function Test-SgPendingEqual($Left,$Right){
-    if($null -eq $Left -or $null -eq $Right -or $Left.Present -ne $Right.Present -or $Left.Values.Length -ne $Right.Values.Length){return $false}
-    for($i=0;$i -lt $Left.Values.Length;$i++){
-        if(![string]::Equals($Left.Values[$i],$Right.Values[$i],[StringComparison]::Ordinal)){return $false}
-    }
-    return $true
-}
-function Write-SgPendingValue($Before,$After){
-    $key=[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager',$true)
-    if(!$key){throw '未能打开重启队列。'}
-    try{
-        $name='PendingFileRenameOperations'
-        if(!(Test-SgPendingEqual $Before (Get-SgPendingValue))){throw '重启队列发生变化，未写入。'}
-        if($After.Present){$key.SetValue($name,$After.Values,[Microsoft.Win32.RegistryValueKind]::MultiString)}
-        else{$key.DeleteValue($name,$true)}
-    }finally{$key.Dispose()}
-}
-function ConvertFrom-SgPendingName([string]$Path){
-    if($Path.StartsWith('\??\') -or $Path.StartsWith('\\?\')){return $Path.Substring(4)}
-    return $Path
-}
-function Remove-SgPendingSource([string]$Path){
-    $dir=[IO.Path]::GetDirectoryName($Path)
-    if(![string]::Equals($dir,(Join-Path $env:ProgramData 'SGAIInstall\Pending'),[StringComparison]::OrdinalIgnoreCase) -or
-        [IO.Path]::GetFileName($Path) -notmatch '^(System32|SysWOW64)_Sogou(PY|TSF)\.ime$'){throw '非本包的待替换源，保留原文件。'}
-    if(![IO.File]::Exists($Path)){return}
-    for($node=$Path; $node -and $node.Length -gt 3; $node=[IO.Path]::GetDirectoryName($node)){
-        if([IO.File]::GetAttributes($node) -band [IO.FileAttributes]::ReparsePoint){throw '检测到目录链接，保留原文件。'}
-    }
-    [IO.File]::Delete($Path)
-}
-function Clear-SgPendingIme {
-    $ErrorActionPreference='Stop'
-    $result=[pscustomobject]@{Changed=$false;SafeToClean=$false;Removed=0;Reason=''}
-    try{
-        $before=Get-SgPendingValue
-        if(!$before.Present -or !$before.Values.Length){return $result}
-        if($before.Values.Length % 2){throw '重启队列未成对，保留原记录。'}
-        $map=@{}
-        foreach($arch in 'System32','SysWOW64'){
-            foreach($ime in 'SogouPY.ime','SogouTSF.ime'){
-                $source=Join-Path $env:ProgramData "SGAIInstall\Pending\$($arch)_$ime"
-                $map[$source]=Join-Path $env:SystemRoot "$arch\$ime"
-            }
-        }
-        $retained=New-Object 'System.Collections.Generic.List[string]'
-        $matched=@{}
-        $pairs=0
-        for($i=0;$i -lt $before.Values.Length;$i+=2){
-            $src=$before.Values[$i]
-            $dst=$before.Values[$i+1]
-            if([string]::IsNullOrEmpty($src) -or $null -eq $dst){throw '重启队列存在无效路径，保留原记录。'}
-            $from=ConvertFrom-SgPendingName $src
-            $to=if($dst.StartsWith('!')){ConvertFrom-SgPendingName $dst.Substring(1)}else{ConvertFrom-SgPendingName $dst}
-            if($map.ContainsKey($from) -and [string]::Equals($map[$from],$to,[StringComparison]::OrdinalIgnoreCase)){
-                $pairs++
-                $matched[$from]=$true
-            }else{$retained.Add($src);$retained.Add($dst)}
-        }
-        if(!$pairs){return $result}
-        $after=[pscustomobject]@{Present=($retained.Count -gt 0);Values=$retained.ToArray()}
-        # 队列中保留的其他操作也可能引用本包的同名源，遇到引用不删该文件。
-        foreach($raw in $retained){
-            $name=ConvertFrom-SgPendingName $raw.TrimStart('!')
-            [void]$matched.Remove($name)
-        }
-        if(!(Test-SgPendingEqual $before (Get-SgPendingValue))){throw '重启队列发生变化，未写入。'}
-        Write-SgPendingValue $before $after
-        $result.Changed=$true
-        if(!(Test-SgPendingEqual $after (Get-SgPendingValue))){throw '重启队列回读不符，保留待替换文件。'}
-        $result.Removed=$pairs
-        foreach($path in $matched.Keys){
-            if(!(Test-SgPendingEqual $after (Get-SgPendingValue))){throw '重启队列发生变化，保留其余待替换文件。'}
-            Remove-SgPendingSource $path
-        }
-        $result.SafeToClean=($matched.Count -gt 0)
-    }catch{$result.Reason=$_.Exception.Message}
-    return $result
-}
+Write-Host '[3/7] 仅移除与本版 R4 摘要一致的系统文件。'
+Remove-SgSystemFiles $env:SystemRoot
 
-$pendingResult=Clear-SgPendingIme
-if($pendingResult.Reason){Write-Warning $pendingResult.Reason}
-elseif($pendingResult.Removed){Write-Host ('已撤销本包待重启替换 '+$pendingResult.Removed+' 项。')}
-
-# ---- 4. 注册表 ----
 Write-Host '[4/7] 清理本版的输入法登记和快捷方式。'
 $keys = @(
     'HKLM:\SOFTWARE\WOW6432Node\SogouInput',
-    'HKLM:\SOFTWARE\SogouInput',
     'HKLM:\SOFTWARE\Microsoft\CTF\TIP\{E7EA138E-69F8-11D7-A6EA-00065B844310}',
     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\CTF\TIP\{E7EA138E-69F8-11D7-A6EA-00065B844310}',
     'HKLM:\SOFTWARE\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}',
     'HKLM:\SOFTWARE\Classes\WOW6432Node\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}',
-    'HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}',
     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Sogou Input')
 foreach ($k in $keys) {
+    if($k -match '\\CLSID\\'){
+        $arch=if($k -match '\\WOW6432Node\\'){'SysWOW64'}else{'System32'}
+        if(Test-Path -LiteralPath $k){
+            try{
+                $server=Get-Item -LiteralPath (Join-Path $k 'InProcServer32') -ErrorAction Stop
+                try{$actual=$server.GetValue('')}finally{$server.Dispose()}
+                if($actual -ne "$env:SystemRoot\$arch\SogouTSF.ime"){Write-Warning "保留不同的输入服务 $k";continue}
+            }catch{Write-Warning "无法核对注册项，已保留 $k";continue}
+        }
+    }
     try{if(Test-Path -LiteralPath $k -ErrorAction Stop){Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction Stop}}
     catch{Write-Warning ('登记项未清理 '+$k+' '+$_.Exception.Message)}
 }
 
-# 4a. .ssf 关联：仅当仍指向本安装目录时才删（不误删后来真装的官方版的关联）
-try {
-    $ssfCmd = (Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\SogouSkinFile\Shell\Open\Command' -ErrorAction SilentlyContinue).'(default)'
-    $ours = $false
-    foreach ($d in $instDirs) { if ($ssfCmd -and ($ssfCmd -match [regex]::Escape($d))) { $ours = $true } }
-    if ($ours) {
-        Remove-Item 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\SogouSkinFile' -Recurse -Force -ErrorAction SilentlyContinue
-        $assoc='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\.ssf'
-        if((Get-ItemProperty -LiteralPath $assoc -ErrorAction SilentlyContinue).'(default)' -eq 'SogouSkinFile'){
-            Remove-ItemProperty -LiteralPath $assoc -Name '(default)' -ErrorAction Stop
+# Only detach the current version's exact commands, leaving unrelated defaults and verbs intact.
+function Clear-SgDefault([string]$Path,[string]$Expected){
+    $hive=if($Path.StartsWith('Registry::HKEY_CURRENT_USER\')){[Microsoft.Win32.Registry]::CurrentUser}else{[Microsoft.Win32.Registry]::LocalMachine}
+    $key=$hive.OpenSubKey($Path.Substring($Path.IndexOf('\')+1),$true)
+    if($key){try{if($key.GetValue('') -eq $Expected){$key.DeleteValue('',$false)}}finally{$key.Dispose()}}
+}
+function Remove-SgFormats([string]$Tool){
+    foreach($pair in @(
+        @{Ext='.scel';Id='SogouCellDict';Args='--appid=scdreg -add "%1"'},
+        @{Ext='.ssf';Id='SogouSkinFile';Args='--appid=skinreg -install "%1" -q -nonotify'}
+    )){
+        foreach($scope in 'HKEY_CURRENT_USER','HKEY_LOCAL_MACHINE'){
+            $root="Registry::$scope\Software\Classes"
+            $base="$root\$($pair.Id)"
+            $open="$base\Shell\Open\Command"
+            $key=Get-Item -LiteralPath $open -ErrorAction SilentlyContinue
+            if(!$key -or $key.GetValue('') -ne ('"'+$Tool+'" '+$pair.Args)){continue}
+            try{
+                $key=Get-Item -LiteralPath $open -ErrorAction Stop
+                if($key.GetValue('') -ne ('"'+$Tool+'" '+$pair.Args)){continue}
+                Clear-SgDefault $open ('"'+$Tool+'" '+$pair.Args)
+                if($scope -eq 'HKEY_LOCAL_MACHINE'){
+                    $ext="$root\$($pair.Ext)"
+                    $k=Get-Item -LiteralPath $ext -ErrorAction SilentlyContinue
+                    if($k -and $k.GetValue('') -eq $pair.Id){Clear-SgDefault $ext $pair.Id}
+                    $icon=Get-Item -LiteralPath "$base\DefaultIcon" -ErrorAction SilentlyContinue
+                    if($icon -and $icon.GetValue('') -in @(('"'+$Tool+'",-128'), ('"'+$Tool+'",-264'))){Clear-SgDefault "$base\DefaultIcon" $icon.GetValue('')}
+                }
+            }catch{Write-Warning ('文件关联未清理 '+$pair.Ext+' '+$_.Exception.Message)}
         }
-        Write-Host '  .ssf 皮肤文件关联已移除'
     }
-} catch { Write-Warning ('皮肤关联未完整清理 '+$_.Exception.Message) }
-
+}
+Remove-SgFormats (Join-Path $sgDir "$sgVersion\SGTool.exe")
+try{
+    if(!('SgAssocNotify' -as [type])){Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices; public class SgAssocNotify{[DllImport("shell32.dll")]public static extern void SHChangeNotify(int a,int b,IntPtr c,IntPtr d);}' -ErrorAction Stop}
+    [SgAssocNotify]::SHChangeNotify(0x8000000,0,[intptr]::Zero,[intptr]::Zero)
+}catch{Write-Warning '请重新打开资源管理器刷新文件关联。'}
 # 4b. 经典 IMM32 布局（ImmInstallIME 注册的 E0xx0804）：按 ImeFile 匹配删，
 #     再清 HKCU/HKLM Preload 与 Substitutes 里对它的引用
 try {
@@ -594,3 +538,4 @@ Write-Host ''
 Write-Host '卸载流程结束，请核对上方提示。保存工作并重启 Windows 后再安装其他版本。' -ForegroundColor Green
 if($PurgeData){Write-Host '已执行资料清理。请核对上方未移除项。'}else{Write-Host '保留个人本地词库和默认皮肤文件夹下的皮肤。'}
 if (-not $Quiet) { Read-Host '按回车退出' }
+} finally { if($gate){$gate.Dispose()} }

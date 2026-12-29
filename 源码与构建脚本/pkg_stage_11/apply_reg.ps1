@@ -1,13 +1,26 @@
 ﻿# apply_reg.ps1 — 搜狗输入法 11.0.0.4909 AI魔改精简版：注册表逐项直写（不导 .reg）
 # 用法：.\apply_reg.ps1 -InstallDir <安装目录>
-# 由 install.ps1 / 安装向导以 ScriptBlock 方式调用（绕过 ExecutionPolicy 对 .ps1 的拦截）。
+# 安装或修复入口负责建立写入记录，并在结束时复核两种架构。
 # GUID 依据：11.0 官方二进制（SogouPY.ime / SGTool.exe）静态扫描确认与 16.11 相同的
 #           TIP {E7EA138E-69F8-11D7-A6EA-00065B844310} / Profile {E7EA138F-69F8-11D7-A6EA-00065B844311}。
-param([string]$InstallDir = 'C:\Program Files (x86)\SogouInput', [switch]$InputOnly)
-$ErrorActionPreference = 'Continue'
+param([string]$InstallDir = 'C:\Program Files (x86)\SogouInput', [switch]$InputOnly, $Transaction=$null)
+$ErrorActionPreference = 'Stop'
+if (!$Transaction -or !(Get-Command Set-SgValue -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw '请通过安装或修复入口写入注册表。'
+}
 $script:keys = 0; $script:vals = 0; $script:fail = @()
-function SetKey([string]$p) { if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force -ErrorAction SilentlyContinue | Out-Null; $script:keys++ } }
-function SetVal([string]$p, [string]$n, [string]$t, $v) { try { Set-ItemProperty -LiteralPath $p -Name $n -Type $t -Value $v -ErrorAction Stop; $script:vals++ } catch { $script:fail += ($p + ' :: ' + $n + ' :: ' + $_.Exception.Message) } }
+function SetKey([string]$p) {
+    if (Test-Path -LiteralPath $p) { return }
+    $parent = $p.Substring(0,$p.LastIndexOf('\'))
+    if (!(Test-Path -LiteralPath $parent)) { SetKey $parent }
+    Add-SgRecord $Transaction @{Kind='Key';Path=$p}
+    New-Item -Path $p -ErrorAction Stop | Out-Null
+    $script:keys++
+}
+function SetVal([string]$p, [string]$n, [string]$t, $v) {
+    Set-SgValue $Transaction $p $n $t $v
+    $script:vals++
+}
 
 # ---- 1. 产品信息键（只写有官方依据的值；16.11 特有的 HSign/Region 等不编造）----
 SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\SogouInput'
@@ -62,9 +75,9 @@ SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E7EA138E-69F8-11D7-
 SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' '(default)' String "$env:SystemRoot\System32\SogouTSF.ime"
 SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' 'ThreadingModel' String 'Apartment'
 if (Test-Path "$env:SystemRoot\SysWOW64\SogouTSF.ime") {
-    SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32'
-    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' '(default)' String "$env:SystemRoot\SysWOW64\SogouTSF.ime"
-    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' 'ThreadingModel' String 'Apartment'
+    SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\WOW6432Node\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32'
+    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\WOW6432Node\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' '(default)' String "$env:SystemRoot\SysWOW64\SogouTSF.ime"
+    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\WOW6432Node\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' 'ThreadingModel' String 'Apartment'
 }
 
 if (-not $InputOnly) {
@@ -74,37 +87,55 @@ SetKey $un
 SetVal $un 'DisplayIcon' String ('"' + $InstallDir + '\11.0.0.4909\SGTool.exe"')
 SetVal $un 'DisplayName' String '搜狗输入法11.0_AI魔改精简版'
 SetVal $un 'DisplayVersion' String '11.0'
-SetVal $un 'UninstallString' String ('powershell.exe -ExecutionPolicy Bypass -File "' + $InstallDir + '\uninstall.ps1"')
+SetVal $un 'UninstallString' String ('"'+$env:SystemRoot+'\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "' + $InstallDir + '\uninstall.ps1"')
 SetVal $un 'InstallLocation' String $InstallDir
 SetVal $un 'VersionMajor' String '11.0.0.4909'
 SetVal $un 'VersionMinor' String '0'
 SetVal $un 'Publisher' String 'AI Modded Build (unofficial, not affiliated with Sogou)'
 
-# ---- 5. .ssf 皮肤文件关联（官方格式整套；双击 .ssf 直接换肤，不需要皮肤盒子）----
-$sgtoolExe = Join-Path $InstallDir '11.0.0.4909\SGTool.exe'
-if (Test-Path $sgtoolExe) {
-    $c = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
-    SetKey "$c\.ssf"
-    SetVal "$c\.ssf" '(default)' String 'SogouSkinFile'
-    SetKey "$c\SogouSkinFile"
-    SetVal "$c\SogouSkinFile" '(default)' String 'Sogou Skin File'
-    SetVal "$c\SogouSkinFile" 'EditFlags' DWord 0x10000
-    SetKey "$c\SogouSkinFile\DefaultIcon"
-    SetVal "$c\SogouSkinFile\DefaultIcon" '(default)' String ($sgtoolExe + ',-128')
-    SetKey "$c\SogouSkinFile\Entry\SogouPY"
-    SetVal "$c\SogouSkinFile\Entry\SogouPY" '(default)' String '搜狗输入法'
-    SetVal "$c\SogouSkinFile\Entry\SogouPY" 'Command' String $sgtoolExe
-    SetVal "$c\SogouSkinFile\Entry\SogouPY" 'Params' String '-line 0 -border --appid=skinreg -install -c '
-    SetVal "$c\SogouSkinFile\Entry\SogouPY" 'RebootPath' String 'Software\SogouImeBS\Reboot'
-    SetVal "$c\SogouSkinFile\Entry\SogouPY" 'Priority' DWord 1
-    SetVal "$c\SogouSkinFile\Entry\SogouPY" 'InstallType' DWord 1
-    SetVal "$c\SogouSkinFile\Entry\SogouPY" 'MaxVersion' DWord 3
-    SetKey "$c\SogouSkinFile\Shell\Open"
-    SetVal "$c\SogouSkinFile\Shell\Open" '(default)' String '安装搜狗输入法皮肤'
-    SetKey "$c\SogouSkinFile\Shell\Open\Command"
-    SetVal "$c\SogouSkinFile\Shell\Open\Command" '(default)' String ('"{0}" --appid=skinreg -install "%1" -q -nonotify' -f $sgtoolExe)
 }
-
+# 仅完整安装时处理文件关联，保留 Windows UserChoice。
+if($InputOnly){
+    Write-Output ('keys=' + $script:keys + ' vals=' + $script:vals + ' fail=0')
+    return
 }
+function Register-SgFormats([string]$Tool){
+    $machine='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
+    $user='Registry::HKEY_CURRENT_USER\Software\Classes'
+    foreach($row in @(
+        @{Ext='.scel';Id='SogouCellDict';Title='安装搜狗输入法细胞词库';Icon=-264;Args='--appid=scdreg -add "%1"'},
+        @{Ext='.ssf';Id='SogouSkinFile';Title='安装搜狗输入法皮肤';Icon=-128;Args='--appid=skinreg -install "%1" -q -nonotify'}
+    )){
+        $id=$row.Id
+        $ext=$row.Ext
+        $cmd='"'+$Tool+'" '+$row.Args
+        $base="$machine\$id"
+        $open="$base\Shell\Open\Command"
+        $association="$machine\$ext"
+        $override="$user\$id\Shell\Open\Command"
+        foreach($path in $base,"$base\DefaultIcon","$base\Shell\Open",$open,$association){SetKey $path}
+        $default=(Get-Item -LiteralPath $association).GetValue('')
+        if(!$default -or $default -eq $id){SetVal $association '(default)' String $id}
+        else{Write-Output "保留 $ext 原有默认程序 $default"}
+        SetVal $base '(default)' String $row.Title
+        SetVal "$base\DefaultIcon" '(default)' String ('"'+$Tool+'",'+$row.Icon)
+        SetVal "$base\Shell\Open" '(default)' String $row.Title
+        SetVal $open '(default)' String $cmd
+        if(Test-Path -LiteralPath $override){
+            $old=(Get-Item -LiteralPath $override).GetValue('')
+            if(!$old -or $old -match '(?i)\\SGTool\.exe"?\s+.*--appid=(scdreg|skinreg)\b'){
+                SetVal $override '(default)' String $cmd
+            }else{Write-Output "保留自定义 $ext 打开命令"}
+        }
+        if((Get-Item -LiteralPath $open).GetValue('') -ne $cmd){$script:fail+="关联回读失败 $ext"}
+    }
+}
+$sgtoolExe=Join-Path $InstallDir '11.0.0.4909\SGTool.exe'
+if(Test-Path -LiteralPath $sgtoolExe -PathType Leaf){Register-SgFormats $sgtoolExe}
+else{$script:fail+='缺少 SGTool.exe，未注册词库和皮肤'}
+try{
+    if(!('SgAssocNotify' -as [type])){Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices; public class SgAssocNotify{[DllImport("shell32.dll")]public static extern void SHChangeNotify(int a,int b,IntPtr c,IntPtr d);}' -ErrorAction Stop}
+    [SgAssocNotify]::SHChangeNotify(0x8000000,0,[intptr]::Zero,[intptr]::Zero)
+}catch{Write-Warning '请重新打开资源管理器刷新文件关联。'}
 Write-Output ('keys=' + $script:keys + ' vals=' + $script:vals + ' fail=' + $script:fail.Count)
 $script:fail | ForEach-Object { Write-Output ('FAIL ' + $_) }
