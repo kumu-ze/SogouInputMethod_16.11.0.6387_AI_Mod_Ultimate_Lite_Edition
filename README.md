@@ -41,4 +41,6 @@ Windows x64 上的非官方安装器，支持搜狗拼音 **16.11.0.6387** 和 *
 
 感谢 [splanternQAQ](https://github.com/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition) 的原项目和各位素材作者。本项目与搜狗官方无隶属关系。
 
-本分支可授权的新增代码和文档使用[自定义非商业许可](LICENSE)。**禁止商用。** 上游代码、搜狗程序、插画、皮肤和其他第三方材料的权利归原权利人。分发前请单独核对[来源和许可范围](NOTICE.md)。
+本分支有权授权的新增代码和文档采用 [PolyForm Noncommercial 1.0.0](LICENSE)。允许非商业使用、修改和分享。商业用途不在一般授权范围内，教育机构、慈善组织等的适用条件见[许可原文](https://polyformproject.org/licenses/noncommercial/1.0.0)。
+
+上游代码、搜狗程序、插画和皮肤等第三方材料保留原有权利和许可条件。分发前请核对[来源和许可范围](NOTICE.md)。
