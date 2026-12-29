@@ -83,7 +83,7 @@ pub fn plain(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn hash(file: &mut File) -> Result<String> {
+pub(crate) fn hash(file: &mut File) -> Result<String> {
     let mut sha = Sha256::new();
     io::copy(file, &mut sha)?;
     Ok(format!("{:X}", sha.finalize()))
@@ -315,18 +315,44 @@ pub fn undo(folder: &Path, c: &Change) -> Result<()> {
         permissions.set_readonly(false);
         fs::set_permissions(dst, permissions)?;
     }
-    // Recheck and remove through the same locked handle, not by resolving a name again.
+    remove_verified(dst, &now)
+}
+
+// 核对与删除共用一个句柄，避免哈希通过后再按文件名打开另一个文件。
+pub(crate) fn remove_verified(dst: &Path, expected: &str) -> Result<()> {
+    plain(dst)?;
     let mut file = OpenOptions::new()
         .access_mode(GENERIC_READ | DELETE)
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(dst)?;
     ensure!(
-        hash(&mut file)? == now,
+        hash(&mut file)? == expected,
         "文件发生变化，保留现场 {}",
         dst.display()
     );
     use std::os::windows::io::AsRawHandle;
+    // 只有本项目的空占位文件需要移除只读标记，不改写用户文件属性。
+    if file.metadata()?.permissions().readonly() && expected == fingerprint(&[]) {
+        let info = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+                | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
+        };
+        // SAFETY: file 在调用期间持有 DELETE 权限，结构体和长度匹配。
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfoEx,
+                (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error()).context("移除只读占位文件失败");
+        }
+        return Ok(());
+    }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
     if unsafe {
         SetFileInformationByHandle(
@@ -338,7 +364,7 @@ pub fn undo(folder: &Path, c: &Change) -> Result<()> {
     } == 0
     {
         bail!(
-            "撤销新文件失败 {} {}",
+            "移除文件失败 {} {}",
             dst.display(),
             io::Error::last_os_error()
         );

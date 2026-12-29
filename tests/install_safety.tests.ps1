@@ -49,12 +49,12 @@ $scratch=Join-Path $tmpRoot ('sg-r4-test-'+[guid]::NewGuid().ToString('N'))
 try {
     $realCore=$script:SgCoreExe
     $script:SgCoreExe=Join-Path $scratch 'different.exe'
-    Expect-Error {Start-SgCore} '缺少'
+    Expect-Error {Start-SgCore} '未找到安装核心'
     Set-ContentText $script:SgCoreExe 'not an executable'
     Expect-Error {Start-SgCore} '校验失败'
     Check (!$script:SgCoreProcess -and ![IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))) 'missing and mismatched worker rejected before starting a transaction'
     $script:SgCoreExe=$realCore
-    Check ((Invoke-SgCore $null @{Op='Version'}) -eq '0.3.0') 'native worker protocol handshake'
+    Check ((Invoke-SgCore $null @{Op='Version'}) -eq '0.4.0') 'native worker protocol handshake'
     $ver='16.11.0.6387'
     $target=Join-Path $scratch 'SogouInput'
     $legacyDir=Join-Path $scratch 'SogouLite.Rust'
@@ -232,21 +232,17 @@ try {
     Test-NetworkRecord
 
     foreach($v in '11','16'){
-        $path=Join-Path $src "pkg_stage_$v\uninstall.ps1"
-        $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$null,[ref]$null)
-        # Only load pure functions. Never run the uninstall entry point.
-        foreach($fn in $ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-                $node.Name -in 'Get-SgLocalPath','Remove-SgRecordedFiles','Get-SgSystemHashes','Remove-SgSystemFiles'},$true)){
-            . ([scriptblock]::Create($fn.Extent.Text))
-        }
-        $hashes=Get-SgSystemHashes
+        $version = if ($v -eq '16') { '16.11.0.6387' } else { '11.0.0.4909' }
+        $catalog = [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot -Parent) 'native\src\removal\catalog.json')) | ConvertFrom-Json
+        $hashes = @{}
+        foreach ($entry in $catalog.$version.system.PSObject.Properties) { $hashes[$entry.Name] = $entry.Value }
         $system=@(Get-SgSystemFiles (Join-Path $scratch 'pkg') $scratch)
         Check ($hashes.Count -eq 8 -and $system.Count -eq 8 -and !($system|Where-Object{!$hashes.ContainsKey($_.Dst.Substring($scratch.Length+1))})) "$v eight pinned system files"
         $fake=Join-Path $scratch 'SysWOW64\SogouTSF.ime'
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($fake))
         Set-ContentText $fake 'foreign'
-        Remove-SgSystemFiles $scratch 3>$null
-        Expect-Error {Remove-SgRecordedFiles $target $ver -CheckOnly} '没有找到文件清单'
+        $plan = @{ Op='PlanRemoval'; Target=@{Directory=$target; Version=$version}; Registered=$false }
+        Expect-Error { Invoke-SgCore $null $plan } '没有找到文件清单'
         Check ((Read-ContentText $fake) -eq 'foreign') "$v uninstall keeps foreign content and rejects missing manifest"
     }
 } finally {

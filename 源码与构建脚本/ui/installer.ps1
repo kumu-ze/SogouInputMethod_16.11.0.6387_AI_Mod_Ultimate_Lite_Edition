@@ -14,6 +14,8 @@ function Part($parent,$kind,$x,$y,$w,$h,$title='',$sz=10,$color='22313F',$bold=$
     $c=switch($kind){
         'Button' { [SgSetup.Action]::new() }
         'CheckBox' { [SgSetup.Choice]::new() }
+        'Symbol' { [SgSetup.Symbol]::new() }
+        'Keycap' { [SgSetup.Keycap]::new() }
         'Surface' { [SgSetup.Surface]::new() }
         'ProgressBar' { [SgSetup.Meter]::new() }
         default { New-Object ('Windows.Forms.'+$kind) }
@@ -27,7 +29,9 @@ function Part($parent,$kind,$x,$y,$w,$h,$title='',$sz=10,$color='22313F',$bold=$
         $c.BackColor=[Drawing.Color]::Transparent
         $c.UseMnemonic=$false
     }
-    if($kind -in 'Panel','Surface'){$c.BackColor=[Drawing.Color]::White}
+    # 页面继承窗口底色，表单输入区和卡片保留白底。
+    if($kind -eq 'Panel'){$c.BackColor=$parent.BackColor}
+    if($kind -eq 'Surface'){$c.BackColor=[Drawing.Color]::White}
     $c.Text=$title
     $parent.Controls.Add($c)
     return $c
@@ -49,26 +53,32 @@ function ActionButton($parent,$x,$y,$w,$h,$text,$style='outline',[int]$icon=0){
     return $b
 }
 function UiGlyph($parent,[int]$x,[int]$y,[int]$size,[int]$code,[string]$color){
-    $label=Part $parent Label $x $y ($size+8) ($size+8) ([string][char]$code) 10 $color
+    $label=Part $parent Symbol $x $y ($size+8) ($size+8) ([string][char]$code) 10 $color
+    $label.BackColor=[Drawing.Color]::Transparent
     $label.Font=UiFont $size $false 'Segoe MDL2 Assets'
     $label.TextAlign='MiddleCenter'
     $label.AccessibleRole='None'
 }
 function Separator($parent,[int]$x,[int]$y,[int]$width){
     $rule=Part $parent Panel $x $y $width 1
-    $rule.BackColor=Ink 'E7ECEF'
+    $rule.BackColor=[SgSetup.Outlines]::Divider
 }
 function InputLine($parent,$x,$y,$w,$h,$sz,[int]$icon=0){
     $frame=Part $parent Surface $x $y $w $h
-    $frame.Edge=Ink 'CFD9DF'
+    $frame.Edge=[SgSetup.Outlines]::Field
+    $frame.Radius=12
     $pad=15
-    if($icon){UiGlyph $frame 11 ([int](($h-26)/2)) 18 $icon '778990';$pad=43}
+    if ($icon) {
+        UiGlyph $frame 12 ([int](($h-26)/2)) 18 $icon $accent
+        $pad = 45
+    }
     $tb=Part $frame TextBox $pad 0 ($w-$pad-14) ($h-10) '' $sz '223442'
     $tb.BorderStyle='None'
+    $tb.BackColor=$frame.BackColor
     $tb.AutoSize=$true
     $tb.Top=[int](($h-$tb.PreferredHeight)/2)
     $tb.Add_Enter({$this.Parent.Edge=Ink $accent;$this.Parent.Invalidate()})
-    $tb.Add_Leave({$this.Parent.Edge=Ink 'CFD9DF';$this.Parent.Invalidate()})
+    $tb.Add_Leave({$this.Parent.Edge=[SgSetup.Outlines]::Field;$this.Parent.Invalidate()})
     $frame.Add_Click({foreach($child in $this.Controls){if($child -is [Windows.Forms.TextBox]){[void]$child.Focus()}}})
     return $tb
 }
@@ -79,61 +89,79 @@ $edition=if($IsFull){'可加组件版'}else{'无组件版'}
 $short='__LABEL__'
 $creditURL='__URL__'
 $screen=[Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
-$artWidth=[Math]::Min(328,($screen.Width-616))
-if($artWidth -lt 246){$artWidth=0}
-$contentWidth=576
-$height=588
-$f=[Windows.Forms.Form]::new()
+# 小屏先收起插画，再缩减导航和页脚留白，保留全部操作和键盘焦点。
+$contentWidth = 604
+$artWidth = [Math]::Min(384, $screen.Width - $contentWidth - 48)
+if ($artWidth -lt 250) { $artWidth=0 }
+$compact = $screen.Height -lt 656
+$navHeight = if ($compact) { 54 } else { 78 }
+$footerHeight = if ($compact) { 42 } else { 64 }
+$pageHeight = 492
+$height = $navHeight + $pageHeight + $footerHeight
+$f=[SgSetup.Window]::new($false,$true)
+$f.BackColor=Ink '__PAPER__'
 $f.SuspendLayout()
-$f.Text="搜狗拼音 $short  ·  安装与维护  ·  R4  ·  Rust 0.3"
+$f.Text="搜狗拼音 $short · 安装与维护"
 $f.Font=UiFont 14
 $f.StartPosition='CenterScreen'
-$f.FormBorderStyle='FixedSingle'
-$f.MaximizeBox=$false
 $f.AutoScaleMode='None'
-$f.AutoScroll=$true
-$f.BackColor=Ink 'FFFFFF'
-$f.ClientSize=[Drawing.Size]::new(($artWidth+$contentWidth),$height)
-$f.Height=[math]::Min($f.Height,($screen.Height-8))
-$bar=if($f.ClientSize.Height -lt $height){[Windows.Forms.SystemInformation]::VerticalScrollBarWidth}else{0}
-$f.Width=[math]::Min(($f.Width+$bar),($screen.Width-8))
-$f.AutoScrollMinSize=[Drawing.Size]::new(($artWidth+$contentWidth),$height)
+# 小屏滚动条留在内容面板内，窗口外的阴影交给 Windows 绘制。
+$viewHeight=[Math]::Min($height,$screen.Height-10)
+$bar=if($viewHeight -lt $height){[Windows.Forms.SystemInformation]::VerticalScrollBarWidth}else{0}
+$viewWidth=[Math]::Min(($artWidth+$contentWidth+$bar),($screen.Width-10))
+$f.Size=[Drawing.Size]::new(($viewWidth+2),($viewHeight+2))
+$mainPane=Part $f Panel 1 1 $viewWidth $viewHeight
+$mainPane.AutoScroll=$true
+$mainPane.AutoScrollMinSize=[Drawing.Size]::new(($artWidth+$contentWidth),$height)
 try{$f.Icon=[Drawing.Icon]::ExtractAssociatedIcon($exePath)}catch{}
 
-$art=Part $f Panel 0 0 ([Math]::Max(1,$artWidth)) $height
+$art=Part $mainPane Panel 0 0 ([Math]::Max(1,$artWidth)) $height
 $art.Visible=($artWidth -gt 0)
-$art.AccessibleName='冬日插画'
+$art.AccessibleName='冬日限定插画'
 $art.TabIndex=4
 $artStream=[IO.MemoryStream]::new([Convert]::FromBase64String('__ART__'))
 $original=[Drawing.Bitmap]::new($artStream)
-try{
-    $art.BackgroundImage=[SgSetup.Artwork]::Cover($original,[Math]::Max(1,$artWidth),$height,([single]::Parse('__ANCHOR__',[Globalization.CultureInfo]::InvariantCulture)),(Ink '172634'))
+try {
+    $anchor=[single]::Parse('__ANCHOR__',[Globalization.CultureInfo]::InvariantCulture)
+    $art.BackgroundImage=[SgSetup.Artwork]::Cover($original,$artWidth,$height,$anchor,(Ink $accent),$f.BackColor)
     $art.BackgroundImageLayout='None'
-}finally{$original.Dispose();$artStream.Dispose()}
-$winter=Part $art Label 23 477 230 32 'WINTER   EDITION' 11 'FFFFFF' $true
-$winter.Font=UiFont 15 $true 'Segoe UI'
-$info=Part $art Label 23 505 258 26 "R4   /   $VER   /   Rust 0.3" 10 'FFFFFF'
-$info.Font=UiFont 14 $false 'Segoe UI'
-$credit=Part $art LinkLabel 23 543 270 25 '插画  __CREDIT__  ↗' 9
+} finally { $original.Dispose(); $artStream.Dispose() }
+$posterTextWidth=[Math]::Max(202,$artWidth-42)
+$info=Part $art Label 28 ($height-88) $posterTextWidth 22 "R4    /    $VER" 10 'FFFFFF'
+$info.Font=UiFont 13 $true 'Segoe UI'
+$info.TextAlign='MiddleCenter'
+$f.EnableDrag($art)
+$f.EnableDrag($info)
+$credit=Part $art LinkLabel 28 ($height-60) $posterTextWidth 24 '插画  __CREDIT__  ↗' 9
+$credit.TextAlign='MiddleCenter'
 $credit.LinkColor=Ink 'E7EFF4'
 $credit.ActiveLinkColor=Ink 'FFFFFF'
 $credit.LinkBehavior='HoverUnderline'
 $credit.Add_LinkClicked({try{Start-Process -FilePath $creditURL -ErrorAction Stop}catch{$status.Text=$_.Exception.Message}})
 
-$body=Part $f Panel $artWidth 0 $contentWidth $height
+# 导航和窗口按钮分开，在安装期间仍允许最小化。关闭操作继续经过 FormClosing。
+$body=Part $mainPane Panel $artWidth 0 $contentWidth $height
 $body.TabIndex=0
-$barTop=Part $body Panel 0 0 576 65
+$f.EnableDrag($body)
+$barTop=Part $body Panel 0 0 502 $navHeight
 $barTop.TabIndex=0
-$tabInstall=ActionButton $barTop 29 4 81 60 '安装向导' tab
-$tabTools=ActionButton $barTop 127 4 98 60 '试打与工具' tab
-$tabCare=ActionButton $barTop 242 4 81 60 '维护管理' tab
-$btnPlan=ActionButton $barTop 446 16 102 34 '安装说明' quiet 0xE897
-Separator $barTop 0 64 576
-$top=Part $body Panel 0 65 576 462
+$f.EnableDrag($barTop)
+$barCenter=[int]($navHeight/2)
+$tabs=Part $barTop Surface 36 ($barCenter-23) 348 46
+$tabs.BackColor=Ink 'F1F4F8'
+$tabs.Radius=11
+$tabInstall=ActionButton $tabs 4 4 108 38 '安装向导' tab 0xE896
+$tabTools=ActionButton $tabs 112 4 124 38 '试打与工具' tab 0xE765
+$tabCare=ActionButton $tabs 236 4 108 38 '维护管理' tab 0xE90F
+$btnPlan=ActionButton $barTop 397 ($barCenter-18) 98 36 '安装说明' quiet 0xE897
+$divider=Part $body Panel 502 ($barCenter-9) 1 18
+$divider.BackColor=[SgSetup.Outlines]::Divider
+$f.AddCaptionButtons($body,20,($barCenter-17))
+$top=Part $body Panel 0 $navHeight $contentWidth $pageHeight
 $top.TabIndex=1
-$tools=Part $body Panel 0 65 576 462
-$foot=Part $body Panel 0 65 576 462
-$flow=Part $body Panel 0 65 576 462
+$tools=Part $body Panel 0 $navHeight $contentWidth $pageHeight
+$foot=Part $body Panel 0 $navHeight $contentWidth $pageHeight
+$flow=Part $body Panel 0 $navHeight $contentWidth $pageHeight
 $script:uiTabs=@($tabInstall,$tabTools,$tabCare)
 $script:uiPages=@($top,$tools,$foot,$flow)
 $script:uiPage=0
@@ -162,105 +190,207 @@ $f.Add_KeyDown({
     }
 })
 
-# Installation
-$title=Part $top Label 33 24 $(if($isV11){198}else{214}) 46 "搜狗拼音 $short" 21 '162936' $true
-$badgeLeft=if($isV11){232}else{248}
-$badge=Part $top Surface $badgeLeft 34 $(if($IsFull){94}else{82}) 27
-$badge.BackColor=Ink $tint
-$badge.Radius=13
-$badgeText=Part $badge Label 6 2 ($badge.Width-12) 23 $edition 9.5 $accent $true
-$badgeText.TextAlign='MiddleCenter'
-$state=Part $top Label 35 74 350 25 '' 10 '617582'
-$btnDetect=ActionButton $top 441 67 109 35 '重新检测' link 0xE72C
-[void](Part $top Label 35 126 240 27 '安装位置' 11 '223541' $true)
-$tbDest=InputLine $top 36 160 390 45 10.5 0xE8B7
-$tbDest.Name='InstallDirectory'
-$tbDest.AccessibleName='安装位置'
-$tbDest.Text=$DefDest
-$btnBr=ActionButton $top 438 160 102 45 '更改目录'
-$feature=Part $top Surface 36 229 504 108
-$feature.BackColor=Ink $tint
-$feature.Radius=13
-$chkCloud=$null;$chkOpt=$null;$chkHand=$null
-if($IsFull){
-    [void](Part $feature Label 14 7 240 25 '可选组件' 10.5 '233B46' $true)
-    $chkCloud=Part $feature CheckBox 18 35 112 29 '云同步' 10.5
-    $chkCloud.Checked=$isV11
-    $chkHand=Part $feature CheckBox 151 35 126 29 '手写输入' 10.5
-    $chkOpt=Part $feature CheckBox 305 35 174 29 '颜文字与富输入' 10.5
-    $cloudHint=if($isV11){'云候选可能上传输入内容。4 个程序沿用系统联网策略。'}else{'云候选可能上传输入内容。5 个程序沿用系统联网策略，词库同步待验证。'}
-    $offlineHint='不安装云组件时，会限制已知搜狗程序联网。'
-    $optionHint=Part $feature Label 14 69 478 28 $(if($isV11){$cloudHint}else{$offlineHint}) 9.3 '475E69'
-    $chkCloud.Add_CheckedChanged({$optionHint.Text=if($chkCloud.Checked){$cloudHint}else{$offlineHint}})
-}else{
-    UiGlyph $feature 17 14 23 0xEA18 $accent
-    [void](Part $feature Label 55 13 414 32 '本地输入，限制联网' 11.5 $accent $true)
-    [void](Part $feature Label 55 46 438 24 '保留拼音双引擎、设置和默认皮肤，不安装云同步等扩展。' 10 '405864')
-    [void](Part $feature Label 55 70 438 24 '注册前会核对防火墙和 hosts 中的限制。' 10 '405864')
-}
-$installNote=Part $top Label 34 342 510 39 '' 9.5 '667885'
-$installNote.AutoEllipsis=$true
-$chkAsk=Part $top CheckBox 36 388 213 43 '逐步确认安装' 10.5 '485C68'
-$btnGo=ActionButton $top 342 384 198 50 '开始安装' primary 0xE72A
+# 安装页保持 36 像素左右边距。版本和包型共用首行，下一行展示本机状态。
+$left = 36
+$rowWidth = $top.Width - 2 * $left
+# 不写死版本号的文字宽度，避免字体替换后标题折行或被包型标签挡住。
+$brand = Part $top Keycap $left 13 62 65 '' 10 $accent
+$brand.AccessibleName = '拼音'
+$title = Part $top Label 109 4 300 46 "搜狗拼音 $short" 22 '17283E' $true
+$title.Width = $title.GetPreferredSize([Drawing.Size]::Empty).Width + 4
+$badgeWidth = if ($IsFull) { 100 } else { 86 }
+$badge = Part $top Surface ($title.Right + 6) 15 $badgeWidth 28
+$badge.BackColor = Ink $tint
+$badge.Radius = 12
+$badgeText = Part $badge Label 6 2 ($badge.Width-12) 24 $edition 9.5 $accent $true
+$badgeText.TextAlign = 'MiddleCenter'
+$stateDot = Part $top Surface 114 61 8 8
+$stateDot.Radius = 4
+$state = Part $top Label 128 50 330 31 '' 10 '576B81'
+$btnDetect = ActionButton $top 460 47 115 36 '重新检测' link 0xE72C
+foreach ($grip in $top,$brand,$title,$badgeText,$state) { $f.EnableDrag($grip) }
 
-# Typing test and shortcuts
-$trial=Part $tools Panel 0 0 576 213
-[void](Part $trial Label 33 20 338 44 '试试打字' 19 '162936' $true)
-$clearTest=ActionButton $trial 458 28 89 30 '清空' quiet 0xE894
-$testBox=InputLine $trial 36 80 504 60 17
+[void](Part $top Label 34 103 240 26 '安装位置' 11.4 '22334A' $true)
+$tbDest = InputLine $top $left 137 $rowWidth 50 10.6 0xE8B7
+$tbDest.Name = 'InstallDirectory'
+$tbDest.AccessibleName = '安装位置'
+$tbDest.Text = $DefDest
+$tbDest.Width = $rowWidth-164
+$pathRule = Part $tbDest.Parent Panel ($rowWidth-109) 14 1 22
+$pathRule.BackColor = [SgSetup.Outlines]::Divider
+$btnBr = ActionButton $tbDest.Parent ($rowWidth-103) 6 96 38 '更改目录' link
+
+# 两种包型共用相同的下方提示区。组件保留系统复选框行为，整块都可点。
+$chkCloud=$null;$chkOpt=$null;$chkHand=$null
+if ($IsFull) {
+    [void](Part $top Label 34 208 200 26 '可选组件' 11.4 '22334A' $true)
+    $componentCount=Part $top Label 414 208 155 26 '' 9.7 '657683'
+    $componentCount.TextAlign='MiddleRight'
+    $chkCloud=Part $top CheckBox 36 244 170 82 '云同步' 10.6 '24354E' $true
+    $chkCloud.Glyph=[char]0xE753
+    $chkCloud.Checked=$isV11
+    $chkHand=Part $top CheckBox 217 244 170 82 '手写输入' 10.6 '24354E' $true
+    $chkHand.Glyph=[char]0xEDC6
+    $chkOpt=Part $top CheckBox 398 244 170 82 '颜文字与富输入' 10.6 '24354E' $true
+    $chkOpt.Glyph=[char]0xE899
+    $cloudHint=if($isV11){'云候选可能上传输入内容。4 个程序沿用系统联网策略。'}else{'云候选可能上传输入内容。5 个程序沿用系统联网策略，词库同步待验证。'}
+    $offlineHint='不选云同步时，会限制已知搜狗程序联网。'
+    UiGlyph $top 34 340 16 0xEA18 '61768A'
+    $optionHint=Part $top Label 61 330 510 44 '' 9.7 '536B78'
+    function Update-SgComponentHint {
+        $count = [int]$chkCloud.Checked + [int]$chkHand.Checked + [int]$chkOpt.Checked
+        $componentCount.Text = "已选 $count / 3"
+        $optionHint.Text = if ($chkCloud.Checked) { $cloudHint } else { $offlineHint }
+    }
+    foreach ($choice in $chkCloud,$chkHand,$chkOpt) { $choice.Add_CheckedChanged({Update-SgComponentHint}) }
+    Update-SgComponentHint
+} else {
+    $feature = Part $top Surface $left 216 $rowWidth 144
+    $feature.BackColor = Ink $tint
+    $feature.Radius = 16
+    $feature.Landscape = Ink $accent
+    UiGlyph $feature 16 18 22 0xEA18 $accent
+    [void](Part $feature Label 54 16 288 34 '本地输入，限制联网' 12.5 $accent $true)
+    [void](Part $feature Label 18 59 352 25 '保留拼音双引擎、输入法设置和默认皮肤。' 10.3 '3E5865')
+    [void](Part $feature Label 18 85 352 25 '不安装云同步、手写或富输入组件。' 10.3 '3E5865')
+    [void](Part $feature Label 18 110 352 25 '注册前会检查防火墙规则和 hosts 设置。' 10.3 '3E5865')
+}
+Separator $top $left 377 $rowWidth
+# 给旧版冲突、来源待核实等原因保留两行，长提示也能通过悬停查看全文。
+$installNote = Part $top Label 34 381 538 43 '' 9.9 '667885'
+$installNote.AutoEllipsis = $true
+$chkAsk = Part $top CheckBox $left 430 205 44 '逐步确认安装' 10.5 '485C68'
+$jumpCare = ActionButton $top $left 429 196 46 '前往维护管理' tint 0xE90F
+$jumpCare.Visible = $false
+$jumpCare.Add_Click({ Set-SgView 2 })
+$btnGo = ActionButton $top 306 425 262 54 '开始安装' primary 0xE72A
+
+# 试打与工具
+$trial=Part $tools Panel 0 0 $contentWidth 201
+$testTitle=Part $trial Label 33 8 338 46 '试试打字' 20 '17283E' $true
+$f.EnableDrag($testTitle)
+$clearTest=ActionButton $trial 477 17 95 32 '清空' quiet 0xE894
+$testBox=InputLine $trial 36 69 $rowWidth 67 17 0xE765
 $testBox.Name='TypingTest'
 $testBox.AccessibleName='试打输入框'
 $testBox.ImeMode='On'
 $clearTest.Add_Click({$testBox.Clear();[void]$testBox.Focus()})
-$testHint=Part $trial Label 35 148 503 50 '按 Win + 空格切换到搜狗，输入 nihao，再按空格选「你好」。' 10 '516977'
+$testHint=Part $trial Label 34 141 536 53 '按 Win + 空格切换到搜狗，输入 nihao，再按空格选「你好」。' 10.3 '516977'
 $testHint.AutoEllipsis=$true
-Separator $tools 36 214 504
-[void](Part $tools Label 34 228 136 30 '常用工具' 11 '223541' $true)
-$editorLink=ActionButton $tools 402 226 144 34 '皮肤编辑器' link 0xE8A7
-$btnOpenSet=ActionButton $tools 36 271 160 45 '输入法设置' outline 0xE713
-$btnDict=ActionButton $tools 208 271 160 45 '导入词库' outline 0xE8B5
-$localSkin=ActionButton $tools 380 271 160 45 '本地皮肤目录' outline 0xE8B7
+Separator $tools $left 202 $rowWidth
+[void](Part $tools Label 34 222 136 32 '常用工具' 11.8 '223541' $true)
+$editorLink=ActionButton $tools 434 222 139 32 '皮肤编辑器' link 0xE8A7
+$btnOpenSet=ActionButton $tools 36 271 170 58 '输入法设置' outline 0xE713
+$btnDict=ActionButton $tools 217 271 170 58 '导入词库' outline 0xE8B5
+$localSkin=ActionButton $tools 398 271 170 58 '本地皮肤目录' outline 0xE8B7
 $btnOpenCloud=$null;$btnHand=$null
 if($IsFull){
-    $btnSkins=ActionButton $tools 36 328 160 45 '皮肤官网' outline 0xE774
-    $btnHand=ActionButton $tools 208 328 160 45 '打开手写' outline 0xEDC6
-    $btnOpenCloud=ActionButton $tools 380 328 160 45 '登录云同步' outline 0xE753
+    $btnSkins=ActionButton $tools 36 341 170 58 '皮肤官网' outline 0xE774
+    $btnHand=ActionButton $tools 217 341 170 58 '打开手写' outline 0xEDC6
+    $btnOpenCloud=ActionButton $tools 398 341 170 58 '登录云同步' outline 0xE753
 }else{
-    $btnSkins=ActionButton $tools 36 328 160 45 '导入 .ssf' outline 0xEB9F
-    [void](Part $tools Label 208 327 334 47 '选择本地 .ssf 文件，应用新的输入法皮肤。' 9.8 '566D78')
+    $btnSkins=ActionButton $tools 36 341 170 58 '导入 .ssf' outline 0xEB9F
+    [void](Part $tools Label 224 341 344 58 '选择本地 .ssf 文件，应用新的输入法皮肤。' 10 '566D78')
 }
-$toolsHint=Part $tools Label 35 385 507 56 '' 10 '526977'
+$toolsHint=Part $tools Label 34 409 536 66 '' 10.2 '526977'
 $toolsHint.AutoEllipsis=$true
 
-# Maintenance: destructive actions are kept apart from installation and repair.
-[void](Part $foot Label 33 17 221 45 '维护管理' 19 '162936' $true)
-$btnReboot=ActionButton $foot 423 24 124 33 '重启电脑' quiet 0xE777
-$status=Part $foot Label 34 64 509 47 '' 10 '526977'
+function New-CareAction($Parent, [int]$X, [int]$Y, $Title, $Note, [int]$Icon) {
+    $button=ActionButton $Parent $X $Y 259 79 $Title outline $Icon
+    $button.Font=UiFont 15 $true
+    $button.Subtitle=$Note
+    $button.AccessibleDescription=$Note
+    return $button
+}
+
+# 维护页只有检测到残留时才显示文件列表。重试不提供删除资料的选项。
+$careHeading = Part $foot Label 33 8 358 46 '维护管理' 20 '17283E' $true
+$f.EnableDrag($careHeading)
+$btnReboot=ActionButton $foot 446 14 130 35 '重启电脑' quiet 0xE777
+$status=Part $foot Label 34 56 535 48 '' 10.3 '526977'
 $status.AutoEllipsis=$true
-$btnRepair=ActionButton $foot 36 124 245 46 '一键修复' tint 0xE90F
-$btnUndo=ActionButton $foot 295 124 245 46 '恢复中断' outline 0xE7A7
-Separator $foot 36 193 504
-[void](Part $foot Label 34 208 260 29 '联网与组件' 11 '223541' $true)
-$btnRestrict=ActionButton $foot 36 251 245 44 '断网并清理' outline 0xE774
+$careActions=Part $foot Panel 36 124 $rowWidth 199
+$btnRepair=New-CareAction $careActions 0 0 '一键修复' '修复输入服务和程序文件' 0xE90F
+$btnUndo=New-CareAction $careActions 273 0 '恢复中断' '撤销上次未完成的安装' 0xE7A7
+$btnRestrict=New-CareAction $careActions 0 95 '断网并清理' '限制联网，移除云组件和缓存' 0xE774
 $btnNetwork=$null
 if($IsFull){
-    $btnNetwork=ActionButton $foot 295 251 245 44 '恢复联网' outline 0xE968
+    $btnNetwork=New-CareAction $careActions 273 95 '恢复联网' '补回云组件并恢复联网' 0xE968
 }else{
-    [void](Part $foot Label 303 248 237 51 '如需恢复联网，请使用同一版本的可加组件安装包。' 9.5 '576D79')
+    $localOnly=Part $careActions Surface 273 95 259 79
+    $localOnly.BackColor=Ink $tint
+    [void](Part $localOnly Label 16 9 226 60 '需要恢复联网时，请打开同版本的可加组件安装包。' 10.2 '3E5865')
 }
-Separator $foot 36 321 504
-[void](Part $foot Label 34 338 300 32 '卸载输入法' 11 '223541' $true)
-$btnRemove=ActionButton $foot 416 350 124 43 '卸载' danger 0xE74D
-$chkPurge=Part $foot CheckBox 36 375 361 30 '同时删除本地词库、皮肤等个人资料' 10 'A13644'
+$retryCard=Part $foot Surface $left 113 $rowWidth 211
+$retryCard.BackColor=Ink 'F4F7FA'
+$retryCard.Radius=15
+$retryCard.Visible=$false
+$retryTitle=Part $retryCard Label 17 12 192 29 '待核对的文件' 11 '223541' $true
+$retryPath=Part $retryCard Label 211 12 302 29 '' 10 '42556A'
+$retryPath.TextAlign='MiddleRight'
+$retryPath.AutoEllipsis=$true
+$pendingRows=@()
+foreach($offset in 50,101,152){
+    $row=Part $retryCard Surface 16 $offset 500 44
+    $row.Radius=9
+    UiGlyph $row 9 9 16 0xE8A5 $accent
+    $name=Part $row Label 43 0 438 44 '' 10.2 '324D5F'
+    $name.AutoEllipsis=$true
+    $pendingRows+=$name
+}
+$removeBox=Part $foot Surface 36 345 $rowWidth 122
+$removeBox.BackColor=Ink 'FFF5F5'
+$removeBox.Radius=14
+$removeTitle=Part $removeBox Label 18 13 324 28 '卸载输入法' 11 '792E3E' $true
+$btnRemove=ActionButton $removeBox 377 36 135 50 '卸载' danger 0xE74D
+$btnRemove.BackColor=Ink 'FFE4E8'
+$chkPurge=Part $removeBox CheckBox 20 44 344 30 '同时删除本地词库、皮肤等个人资料' 10 '863546'
 $chkPurge.Checked=$false
 $chkPurge.Enabled=$false
-[void](Part $foot Label 34 407 506 31 '默认保留个人资料。清除资料需要再次确认。' 9.5 '657784')
+$removeNote=Part $removeBox Label 18 78 345 28 '默认保留个人资料，清除前会再次确认。' 9.5 '657784'
+
+function Set-SgRemovalView([bool]$Retry, $Present, [bool]$Interrupted, [string]$Directory) {
+    $retryPath.Text = $Directory
+    $tipEntry.SetToolTip($retryPath,$Directory)
+    $jumpCare.Visible = $Retry -or $Interrupted
+    $chkAsk.Visible = !$jumpCare.Visible -and !$Retry -and !$Interrupted
+    $showList = $Retry -and !$Interrupted
+    $careActions.Visible = !$showList
+    $retryCard.Visible = $showList
+    $chkPurge.Visible = !$Retry
+    $careHeading.Text = if ($showList) { '完成上次卸载' } else { '维护管理' }
+    $removeBox.BackColor = if ($Retry) { Ink $tint } else { Ink 'FFF5F5' }
+    $removeTitle.ForeColor = if ($Retry) { Ink $accent } else { Ink '792E3E' }
+    $btnRemove.Kind = if ($Retry) { 'primary' } else { 'danger' }
+    $btnRemove.BackColor = if ($Retry) { Ink $accent } else { Ink 'FFE4E8' }
+    $btnRemove.ForeColor = if ($Retry) { Ink 'FFFFFF' } else { Ink 'A52F43' }
+    $btnRemove.Glyph = if ($Retry) { [char]0xE72A } else { [char]0xE74D }
+    $btnRemove.Invalidate()
+    if (!$Retry) {
+        $removeTitle.Text = '卸载输入法'
+        $removeNote.SetBounds(18,78,345,28)
+        $removeNote.Text = '默认保留个人资料，清除前会再次确认。'
+        return
+    }
+    $removeTitle.Text = '仅清理已核实的安装文件'
+    $removeNote.SetBounds(18,45,338,57)
+    $removeNote.Text = '先核对清单，确认后再移除文件。保留个人词库、皮肤和日志。'
+    $entries = @($Present | Where-Object { $_ })
+    $retryTitle.Text = if ($entries.Count) { "待核对的文件   ·   $($entries.Count) 项" } else { '待核对的卸载清单' }
+    if (!$entries.Count) { $entries = @('SGAI-files.json') }
+    for ($i=0; $i -lt $pendingRows.Count; $i++) {
+        $item = $pendingRows[$i]
+        $item.Parent.Visible = $i -lt $entries.Count
+        $item.Text = if ($i -eq 2 -and $entries.Count -gt 3) { "另有 $($entries.Count-2) 项，继续卸载时查看详情" }
+            elseif ($i -lt $entries.Count) { $entries[$i] } else { '' }
+    }
+}
 
 # The activity view takes the place of the previous page until the operation ends.
-$activityIcon=Part $flow Surface 255 49 66 66
-$activityIcon.Radius=33
+$activityIcon=Part $flow Surface 263 54 78 78
+$activityIcon.Radius=39
 $activityIcon.BackColor=Ink $tint
-UiGlyph $activityIcon 15 15 28 0xE896 $accent
+UiGlyph $activityIcon 19 19 32 0xE896 $accent
 function Set-ActivityIcon([int]$Code,[bool]$Warning=$false){
     $color=if($Warning){Ink 'AA4923'}else{Ink $accent}
     $activityIcon.BackColor=if($Warning){Ink 'FFF0E8'}else{Ink $tint}
@@ -270,22 +400,22 @@ function Set-ActivityIcon([int]$Code,[bool]$Warning=$false){
     $progress.Accent=$color
     $progress.Invalidate()
 }
-$planTitle=Part $flow Label 34 130 508 43 '安装进度' 19 '162936' $true
+$planTitle=Part $flow Label 36 145 532 43 '安装进度' 19 '162936' $true
 $planTitle.TextAlign='MiddleCenter'
-$stepInfo=Part $flow Label 36 181 504 31 '准备中' 11 $accent $true
+$stepInfo=Part $flow Label 36 196 532 31 '准备中' 11 $accent $true
 $stepInfo.TextAlign='MiddleCenter'
-$progress=Part $flow ProgressBar 50 230 476 8
+$progress=Part $flow ProgressBar 54 248 496 10
 $progress.Maximum=12
 $progress.Accent=Ink $accent
 $progress.AccessibleName='当前操作进度'
 $progress.Style='Continuous'
-$lastLine=Part $flow Label 40 254 496 70 '' 10.4 '425B68'
+$lastLine=Part $flow Label 36 268 532 70 '' 10.4 '425B68'
 $lastLine.TextAlign='MiddleCenter'
 $lastLine.AutoEllipsis=$true
-$summary=Part $flow Label 36 326 504 42 '' 9.5 '647987'
+$summary=Part $flow Label 36 341 532 42 '' 9.5 '647987'
 $summary.TextAlign='MiddleCenter'
 $summary.AutoEllipsis=$true
-$backHome=ActionButton $flow 181 385 214 46 '返回安装向导' primary 0xE72A
+$backHome=ActionButton $flow 190 406 224 48 '返回安装向导' primary 0xE72A
 $backHome.Add_Click({
     if(!$script:busy){
         if($script:phase -eq 'done'){Set-SgView 1}
@@ -294,16 +424,69 @@ $backHome.Add_Click({
     }
 })
 
-# Persistent commands
-Separator $body 0 527 576
-$btnLog=ActionButton $body 27 542 103 32 '查看日志' quiet 0xE8A5
-$modCheck=ActionButton $body 271 542 144 32 '检查更新' quiet 0xE895
-$repo=Part $body LinkLabel 428 542 112 32 'GitHub 仓库 ↗' 9.8
+# 页脚的三个入口各自保留键盘焦点。
+$footer = $navHeight + $pageHeight
+$linkY = $footer + [int](($footerHeight-32)/2)
+$btnLog=ActionButton $body 23 $linkY 110 32 '查看日志' quiet 0xE8A5
+$modCheck=ActionButton $body 312 $linkY 126 32 '检查更新' quiet 0xE895
+$repo=Part $body LinkLabel 450 $linkY 119 32 'GitHub 仓库 ↗' 9.8
 $repo.TextAlign='MiddleRight'
 $repo.LinkColor=Ink '546875'
 $repo.ActiveLinkColor=Ink $accent
 $repo.LinkBehavior='HoverUnderline'
 $tipEntry=New-Object Windows.Forms.ToolTip
+# 这里只创建确认窗口。返回值由宿主判断，预览和关闭窗口都不触发卸载。
+function New-SgRemovalDialog([string]$Version, [string]$Dir, [bool]$Purge) {
+    $dlg=[SgSetup.Window]::new($false,$false)
+    $dlg.Text=if($Purge){'确认卸载并删除数据'}else{'确认卸载'}
+    $dlg.Icon=$f.Icon
+    $dlg.BackColor=$f.BackColor
+    $dlg.StartPosition='CenterParent'
+    $dlg.ShowInTaskbar=$false
+    $dlg.ClientSize=[Drawing.Size]::new(562,326)
+    $dlg.AddCaptionButtons($dlg,16,15)
+    $heading=Part $dlg Label 23 13 472 38 $dlg.Text 15 '192A3E' $true
+    $dlg.EnableDrag($heading)
+    [void](Part $dlg Label 24 58 510 26 "已安装搜狗拼音  $Version" 11 '24384C' $true)
+    $location=Part $dlg Label 24 84 510 22 $Dir 10 '566678'
+    $location.AutoEllipsis=$true
+    $panel=Part $dlg Surface 24 120 514 122
+    $panel.Radius=14
+    if($Purge){
+        $panel.BackColor=Ink 'FFF1F0'
+        $tone='B3142C'
+        $warning='词库和个人设置将被删除，无法撤销'
+        $detail='卸载程序并删除当前用户的本地词库、设置、皮肤、缓存及本输入法的共享资料。保留历史皮肤备份。其他用户的个人目录、外部自存文件和云端数据不受影响。'
+    }else{
+        $panel.BackColor=Ink $tint
+        $tone=$accent
+        $warning='保留个人词库和默认皮肤目录中的皮肤'
+        $detail='将关闭搜狗、移除本版程序、输入法登记和本项目的网络规则。请先保存工作，卸载后重启电脑。'
+    }
+    UiGlyph $panel 13 13 19 $(if($Purge){0xE7BA}else{0xE946}) $tone
+    [void](Part $panel Label 49 12 451 28 $warning 11 $tone $true)
+    $explanation=Part $panel Label 49 45 446 70 $detail 10 '42556A'
+    $explanation.TextAlign='TopLeft'
+    $no=ActionButton $dlg 258 262 104 42 '取消'
+    $yes=ActionButton $dlg 374 262 164 42 $(if($Purge){'确认卸载并删除'}else{'确认卸载'}) danger 0xE74D
+    $no.DialogResult='Cancel'
+    $yes.DialogResult='Yes'
+    # 回车与 Esc 都默认取消。删除资料必须由用户主动选择确认。
+    $dlg.CancelButton=$no
+    $dlg.AcceptButton=$no
+    $dlg.ActiveControl=$no
+    return $dlg
+}
+
+function New-SgLogWindow([string]$Content, [string]$Source) {
+    $work = [Windows.Forms.Screen]::FromControl($f).WorkingArea
+    $size = [Drawing.Size]::new([Math]::Min(792,$work.Width-36), [Math]::Min(568,$work.Height-40))
+    $window = [SgSetup.LogWindow]::new($Content, $VER, $edition, $Source, (Ink $accent), $size)
+    $window.Icon = $f.Icon
+    $window.BackColor = $f.BackColor
+    return $window
+}
+
 # The current branch has different defaults and recovery steps from the original R4 guide.
 function New-SgGuide {
     $network=if(!$IsFull){
@@ -315,7 +498,7 @@ function New-SgGuide {
     }
     $sections=@(
         @{Title='安装前';Lines=@(
-            '请将向导与 sg-r4-core.exe 放在同一目录。先保存工作，另存一份常用词库和皮肤。已有安装请点「重新检测」，核对版本和目录。遇到文件占用，关闭相关程序，必要时重启再试。'
+            '安装核心已内置，直接打开安装包即可。先保存工作，另存一份常用词库和皮肤。已有安装请点「重新检测」，核对版本和目录。遇到文件占用，关闭相关程序，必要时重启再试。'
             '安装会关闭搜狗进程，替换系统输入文件，更改默认输入法、防火墙和 hosts。需要逐项核对时，勾选「逐步确认安装」。'
         )}
         @{Title='联网与组件';Lines=@(
@@ -328,32 +511,34 @@ function New-SgGuide {
         )}
         @{Title='中断与卸载';Lines=@(
             '安装中断后先查看日志，保留备份。若检测到未完成的安装，使用「维护管理」中的「恢复中断」撤销未完成的操作。'
+            '遇到文件占用时关闭向导，重启后打开同一版本的安装包，选择「继续卸载」。这一步不删除个人资料。'
             '移除已完成的安装时请选择「卸载」。默认保留个人资料，勾选删除并再次确认后才会清理。请先备份需要保留的文件。'
         )}
     )
-    $guide=[Windows.Forms.Form]::new()
+    $guide=[SgSetup.Window]::new($false,$false)
     $guide.Text='安装说明'
     $guide.Icon=$f.Icon
     $guide.StartPosition='CenterParent'
-    $guide.FormBorderStyle='FixedDialog'
     $guide.MaximizeBox=$false
     $guide.MinimizeBox=$false
     $guide.ShowInTaskbar=$false
     $guide.AutoScaleMode='None'
-    $guide.BackColor=Ink 'FFFFFF'
+    $guide.BackColor=$f.BackColor
     $screen=[Windows.Forms.Screen]::FromControl($f).WorkingArea
     $gw=[Math]::Min(668,$screen.Width-36)
     $gh=[Math]::Min(560,$screen.Height-72)
     $guide.ClientSize=[Drawing.Size]::new($gw,$gh)
     $headline="搜狗拼音 $short  ·  $edition"
-    [void](Part $guide Label 23 10 ($gw-46) 40 $headline 15 '162936' $true)
-    $viewport=Part $guide Panel 0 105 $gw ($gh-169)
+    $guide.AddCaptionButtons($guide,16,10)
+    $head=Part $guide Label 22 9 ($gw-83) 40 $headline 15 '162936' $true
+    $guide.EnableDrag($head)
+    $viewport=Part $guide Panel 1 105 ($gw-2) ($gh-169)
     $viewport.BackColor=Ink 'F3F6F8'
     $viewport.AutoScroll=$true
     $viewport.TabStop=$true
     $viewport.SuspendLayout()
     $nw=[int][Math]::Floor(($gw-72)/4)
-    $cw=$gw-48-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+    $cw=$viewport.Width-48-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth
     $tw=$cw-40
     $y=16
     $all=@($headline,'')

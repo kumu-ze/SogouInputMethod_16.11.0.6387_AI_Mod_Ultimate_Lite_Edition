@@ -6,6 +6,7 @@ compile_error!("R4 requires x64 Windows");
 mod files;
 mod journal;
 mod registry;
+mod removal;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +20,19 @@ use std::path::PathBuf;
 #[serde(tag = "Op", rename_all_fields = "PascalCase", deny_unknown_fields)]
 enum Action {
     Version,
+    PlanRemoval {
+        target: removal::Target,
+        registered: bool,
+    },
+    Detach {
+        target: removal::Target,
+        digest: String,
+    },
+    RemoveFiles {
+        target: removal::Target,
+        digest: String,
+        token: Option<String>,
+    },
     Begin,
     Record {
         data: Value,
@@ -72,6 +86,25 @@ fn run(req: Request, tx: &mut Option<Journal>) -> Result<Value> {
     } = req;
     match action {
         Action::Version => return Ok(json!(env!("CARGO_PKG_VERSION"))),
+        Action::PlanRemoval { target, registered } => {
+            let work = target.inspect()?;
+            if registered {
+                work.check_registered()?;
+            }
+            return Ok(serde_json::to_value(work.plan()?)?);
+        }
+        Action::Detach { target, digest } => {
+            target.inspect()?.detach(&digest)?;
+            return Ok(Value::Null);
+        }
+        Action::RemoveFiles {
+            target,
+            digest,
+            token,
+        } => {
+            let outcome = target.inspect()?.remove(&digest, token.as_deref())?;
+            return Ok(serde_json::to_value(outcome)?);
+        }
         Action::Verify { items } => {
             files::verify(&items)?;
             return Ok(Value::Null);

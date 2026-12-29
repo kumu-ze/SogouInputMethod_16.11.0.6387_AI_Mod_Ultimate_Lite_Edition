@@ -37,8 +37,6 @@ WIZDIR = os.path.join(OUT, 'build_tmp', 'variant11')
 
 SEVEN_ZIP = os.environ.get('SEVEN_ZIP', r'C:\Program Files\7-Zip-Zstandard\7z.exe')
 SEVEN_R = os.environ.get('SEVEN_R') or shutil.which('7zr.exe') or os.path.join(OUT,'build_tmp','7zr.exe')
-MARKER = b'SGPKGAI1'
-MARKER_X = b'SGPKGAX1'
 
 # ---- core：安装目录本体白名单（相对 11.0.0.4909\）----
 CORE_FILES = {
@@ -174,9 +172,11 @@ def classify(rel):
     return 'drop'
 
 
-def other_uninstall():
-    stage = {'11.0.0.4909':'pkg_stage_16','16.11.0.6387':'pkg_stage_11'}[VER]
-    return os.path.join(HERE, stage, 'uninstall.ps1')
+def maintenance_script(name, other=False):
+    major = VER.split('.')[0]
+    if other:
+        major = '11' if major == '16' else '16'
+    return os.path.join(OUT, 'build_tmp', 'native', f'pkg_stage_{major}', name)
 
 
 def stage_hand_input(pkg):
@@ -257,14 +257,16 @@ def stage(with_cloud_opt, scratch):
         assert os.path.getsize(src) > 0, 'UI 宿主是 0 字节占位，不可进包：' + src
         copy_to(src, pkg, arc)
     # 安装/卸载/回退/注册表脚本（#14 产出后自动进包）
-    for name in ('uninstall.ps1', 'undo_install.ps1', 'apply_reg.ps1', REPAIR):
+    for name in ('uninstall.ps1', 'undo_install.ps1'):
+        copy_to(maintenance_script(name), pkg, name)
+    for name in ('apply_reg.ps1', REPAIR):
         copy_to(os.path.join(SCRIPT_DIR, name), pkg, name)
     sys.path.insert(0, HERE)
     from build_core import checked_module
     copy_to(str(checked_module()), pkg, 'install_safety.ps1')
     for name in ('install.ps1', 'ime_support.ps1', 'network_cache.ps1', 'cloud_maintenance.ps1', 'cloud_inventory.json'):
         copy_to(os.path.join(HERE, 'shared', name), pkg, name)
-    copy_to(other_uninstall(), pkg, 'uninstall_other.ps1')
+    copy_to(maintenance_script('uninstall.ps1', other=True), pkg, 'uninstall_other.ps1')
     print('组装：core %d / cloud %d / opt %d / 删 %d' %
           (stats['core'], stats['cloud'], stats['opt'], stats['drop']))
     # 体积报告
@@ -278,9 +280,37 @@ def stage(with_cloud_opt, scratch):
 
 CORE_REQUIRED=['SogouPY7.ime','sysmodel.bin','sgutil.dll']
 REPAIR='repair_11.ps1'
+def check_removal_catalog(pkg, names, full):
+    """每次打包核对 Rust 内置路径和实际文件，组件缺失或摘要漂移时拒绝发行。"""
+    import json
+    with open(os.path.join(OUT, 'native', 'src', 'removal', 'catalog.json'), encoding='utf-8') as file:
+        catalog = json.load(file)[VER]
+    roots = {'ProgramFiles': '', 'Cloud': VER, 'Optional': VER, 'HandInput': r'Components\HandInput'}
+    program = {'apply_reg.ps1': sha256(os.path.join(pkg, 'apply_reg.ps1')).upper()}
+    for name in names:
+        part, _, rel = name.partition('/')
+        if part in roots:
+            dst = os.path.join(roots[part], rel).replace('/', '\\')
+            program[dst] = sha256(os.path.join(pkg, name)).upper()
+    for name, digest in program.items():
+        if catalog['program'].get(name) != digest:
+            raise ValueError(f'文件与 Rust 卸载清单不一致 {name}')
+    if full:
+        expected = {k for k, v in catalog['program'].items() if v != hashlib.sha256(b'').hexdigest().upper()}
+        if expected != set(program):
+            raise ValueError(f'卸载清单有遗漏 {expected ^ set(program)}')
+    for name, digest in catalog['system'].items():
+        source = os.path.join(pkg, name)
+        if not os.path.isfile(source) and name.startswith('SysWOW64\\IME\\'):
+            source = os.path.join(pkg, name.replace('SysWOW64', 'System32'))
+        if sha256(source).upper() != digest:
+            raise ValueError(f'系统文件与 Rust 卸载清单不一致 {name}')
+
+
 def check_content(pkg, with_cloud_opt):
     want = sorted(os.path.relpath(os.path.join(dp, f), pkg).replace(os.sep, '/')
                   for dp, _, fs in os.walk(pkg) for f in fs)
+    check_removal_catalog(pkg, want, with_cloud_opt)
     names = {f.rsplit('/', 1)[-1] for f in want}
     import json
     with open(os.path.join(pkg,'cloud_inventory.json'),encoding='utf-8') as meta:
@@ -300,8 +330,8 @@ def check_content(pkg, with_cloud_opt):
     for f in set(want) - runtime:
         if f.rsplit('/',1)[-1].lower() in {'libcef.dll','cef.pak','chrome_elf.dll','icudtl.dat'}:
             raise ValueError('运行库混入其他目录：' + f)
-    for script, origin in [('uninstall.ps1', os.path.join(SCRIPT_DIR,'uninstall.ps1')),
-                           ('uninstall_other.ps1', other_uninstall())]:
+    for script, origin in [('uninstall.ps1', maintenance_script('uninstall.ps1')),
+                           ('uninstall_other.ps1', maintenance_script('uninstall.ps1', other=True))]:
         digest = sha256(origin)
         if script not in want or sha256(os.path.join(pkg,script)) != digest:
             raise ValueError('卸载脚本内容不符：' + script)
@@ -395,19 +425,17 @@ def build_archive(pkg, out_7z):
 
 
 def verify(out_exe, pkg, want):
-    chk = open(out_exe, 'rb').read()
-    assert chk[-8:] == MARKER_X, '尾部标记不对'
-    lenX = struct.unpack('<q', chk[-16:-8])[0]
-    if not 0 < lenX < len(chk) - 32:
-        raise ValueError('解包工具长度异常')
-    offX = len(chk) - 16 - lenX
-    assert chk[offX:offX + lenX] == open(SEVEN_R, 'rb').read(), '7zr.exe 内容不对'
-    assert chk[offX - 8:offX] == MARKER, '载荷块标记不对'
-    lenP = struct.unpack('<q', chk[offX - 16:offX - 8])[0]
-    if not 0 < lenP < offX - 16:
-        raise ValueError('载荷长度异常')
-    offP = offX - 16 - lenP
-    blob = chk[offP:offP + lenP]
+    from build_core import checked_worker
+    from package_format import CORE, EXTRACTOR, PAYLOAD, read_blocks
+
+    with open(out_exe, 'rb') as stream:
+        blocks = read_blocks(stream.read())
+    if blocks[CORE] != checked_worker():
+        raise ValueError('内置 Rust 核心与本次构建不一致')
+    with open(SEVEN_R, 'rb') as stream:
+        if blocks[EXTRACTOR] != stream.read():
+            raise ValueError('内置 7zr 与打包工具不一致')
+    blob = blocks[PAYLOAD]
     for tool in (SEVEN_R, 'tar'):
         tmp = os.path.join(os.path.dirname(pkg), 'verify_' + os.path.basename(tool).replace('.', '_'))
         os.makedirs(tmp, exist_ok=False)
@@ -454,8 +482,8 @@ def main():
     output = os.path.abspath(args.output or OUT)
     os.makedirs(output, exist_ok=True)
     sys.path.insert(0, HERE)
-    from build_core import copy_worker
-    copy_worker(output)
+    if os.path.exists(os.path.join(output, 'sg-r4-core.exe')):
+        raise ValueError('输出目录含旧版独立核心，请指定新目录，避免混用两种构建。')
     for variant, wizard, with_co, out_name in TARGETS:
         if args.mode and variant != args.mode:
             continue
@@ -499,8 +527,12 @@ def merge_wizard(wizard, arc, out, pkg, want):
             raise ValueError('向导中的脚本摘要已过期，请重新生成和编译 ' + name)
     payload = open(arc, 'rb').read()
     sevenr = open(SEVEN_R, 'rb').read()
-    data = (base + payload + struct.pack('<q', len(payload)) + MARKER +
-            sevenr + struct.pack('<q', len(sevenr)) + MARKER_X)
+    from build_core import checked_worker
+    worker = checked_worker()
+    if hashlib.sha256(worker).hexdigest().upper().encode('ascii') not in gui:
+        raise ValueError('向导未固定本次构建的核心摘要')
+    from package_format import assemble
+    data = assemble(base, worker, payload, sevenr)
     temp = out + '.new'
     with open(temp, 'wb') as f:
         f.write(data)

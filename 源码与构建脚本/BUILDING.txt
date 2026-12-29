@@ -21,11 +21,11 @@ build_core.py 将 Rust 核心放在 build_tmp\native。它用 SHA-256 替换 ins
 
 界面预览
 
-ui\installer.ps1 定义窗口、页面和说明，ui\Controls.cs 提供 WinForms 绘制控件。构建时两者一起嵌入向导，启动时通过系统 .NET Framework 编译控件，无需另装 Rust 或额外的 UI 运行库。修改界面后重新运行上面的 build_variants.py，再执行下列命令。
+ui\installer.ps1 定义页面和说明。ui 下的 Window.cs 处理标题栏，Controls.cs 和 Winter.cs 负责控件与插画，LogWindow.cs 和 LogReport.cs 负责日志浏览和分享。build_variants.py 按文件清单嵌入向导，用 Cargo.toml 中的核心版本和展开后向导源码的短编号标记分享副本。编号只用于定位构建，校验成品请用 SHA256SUMS.txt。启动时通过系统 .NET Framework 编译控件，无需另装 Rust 或额外的 UI 运行库。修改界面后重新运行上面的 build_variants.py，再执行下列命令。
 
 powershell.exe -STA -NoProfile -File .\tests\preview_ui.ps1 -SaveImages
 
-该命令在屏幕外绘制窗口，将图片写入 build_tmp\ui-preview。默认覆盖四种包型，可用 -Major 11 或 -Major 16 限定版本。移除 -SaveImages 只做检查。测试提取生成向导的界面和状态函数，用模拟结果替代本机检测，不会安装或卸载输入法。
+该命令在屏幕外绘制窗口，将图片写入 build_tmp\ui-preview。默认覆盖四种包型，可用 -Major 11 或 -Major 16 限定版本。移除 -SaveImages 只做检查。添加 -ScreenHeight 600 可模拟 800 × 600 的主窗口工作区，用 560 可测试任务栏占用 40 像素后的可用空间。测试提取生成向导的界面和状态函数，用模拟结果替代本机检测，不会安装或卸载输入法。日志测试会读取 Windows 构建号，在 build_tmp 中用虚构数据验证筛选、UTF-8 导出、脱敏、摘要和禁止覆盖已有文件。测试还检查窗口四边、待卸载目录显示和两种卸载确认框的默认选择。removal_retry.tests.ps1 使用临时目录和模拟登记，检查自定义路径找回、多份清单冲突和卸载后手动选址。
 
 发布档对照
 
@@ -63,6 +63,23 @@ python -X utf8 -I -B .\源码与构建脚本\build_11_packages.py --output .\dis
 
 四种向导组装后执行 python -X utf8 -I -B .\tests\verify_dist.py .\dist --write-checksums。指定过 --output 时把 .\dist 换为目标目录。
 
-交付时把 sg-r4-core.exe 和所选向导一起交付。四种向导可共用同一次编译的核心。构建目录中若存在另一版核心，请使用新的 --output 目录。使用解包后的命令行入口时需要把同一份 sg-r4-core.exe 放在 install.ps1 旁。测试系统无需安装 Rust 工具链。
+每个图形安装器独立交付一个 EXE。构建时由 package_format.py 写入核心、载荷和解包工具。请使用新的输出目录，避免混入旧的独立核心。安装机器无需 Rust 工具链。
+
+打包后运行 powershell.exe -NoProfile -File .\tests\embedded_core.tests.ps1 -Directory .\dist。该测试只在临时目录启动经过摘要校验的内置核心，检查版本通信、退出清理与损坏数据块拒绝行为。
+
+需要命令行包时，将 SOGOUAI_UNPACK 指向新的空目录，在同一进程环境中以 -noelevate 启动成品 EXE。仅解包模式将命令行脚本及同版核心写入该目录下的 pkg。检查退出码和文件摘要后清除该环境变量。不要使用未组装载荷的 Setup_lite.exe 或 Setup_full.exe。
+
+Rust 0.4 从 native\src\removal\catalog.json 读取版本与摘要。打包器按 Get-SgCopyList 的目录映射核对两版文件，另检查每版八个系统路径。更换引擎时同时核对原始来源、这个清单、removal_retry.ps1 的只读识别条件以及同版修复清单。
+
+build_core.py 将 shared\uninstall_host.ps1、通信函数和核心摘要写入两版卸载模板，再更新生成目录下的 undo_install.ps1。源码中的 undo_install.ps1 固定源码模板的摘要。独立卸载应使用实际成品中的脚本，不能直接运行源码模板。
+
+使用本地生成的仅解包目录测试。以下命令仅在 build_tmp 里复制样本，核对新旧清单、独立入口和向导内置核心，无需系统安装。11.0 使用相应的 pkg 目录和 -Major 11。两种包型都要执行。
+
+powershell.exe -NoProfile -File .\tests\removal_retry.tests.ps1 -Package .\build_tmp\unpacked\pkg -Major 16
+
+将四个安装包分别仅解包到 build_tmp\unpacked\11-lite、11-full、16-lite 和 16-full，各自包含 pkg 子目录。以下测试读取这些样本，在独立的临时目录模拟 Windows，锁定和释放两个 IME 与 Resource.dll，不操作系统输入法。
+
+$env:SG_R4_FIXTURES=(Resolve-Path .\build_tmp\unpacked).Path
+cargo test --locked --manifest-path native/Cargo.toml packaged_files_locked_by_windows -- --ignored --nocapture
 
 共用模块位于 shared。旧版工具已移至 archive/legacy，构建不使用归档目录。

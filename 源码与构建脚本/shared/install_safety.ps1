@@ -68,8 +68,9 @@ function Assert-SgQueueClear {
     } finally { $key.Dispose() }
 }
 
-# The Rust process is a separate, visible distribution file. Use only the exact build
-# shipped with this wizard, via redirected local pipes. It never elevates itself.
+# GUI 按需释放内置核心，命令行使用解包目录下的核心。两条路径都必须
+# 在禁止改写的文件句柄上重新校验 SHA-256，直到子进程启动后才释放。
+$script:SgCoreImage = $null
 $script:SgCoreHash = '__RUST_SHA256__'
 $script:SgCoreProcess = $null
 function Stop-SgCore {
@@ -90,8 +91,11 @@ function Start-SgCore {
         return
     }
     if (![Environment]::Is64BitProcess) { throw '需要 Windows x64 进程。' }
+    if ($null -ne $script:SgCoreImage) {
+        $script:SgCoreExe = Get-SgSessionWorker
+    }
     $exe = Assert-SgLocalFile $script:SgCoreExe
-    if (![IO.File]::Exists($exe)) { throw '缺少 sg-r4-core.exe。请把安装向导和同一构建的 Rust 核心放在同一目录。' }
+    if (![IO.File]::Exists($exe)) { throw '未找到安装核心。请重新打开完整安装包，或重新解包后运行命令行安装。' }
     $handle = [IO.File]::Open($exe,'Open','Read','Read')
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -357,6 +361,10 @@ function Get-SgCopyList([string]$Pkg,[string]$Target,[string]$Version,[bool]$Clo
             [pscustomobject]@{Src=$file.FullName;Dst=$dst}
         }
     }
+    # 与卸载脚本一起纳入事务和文件清单。系统卸载入口在没有原始安装包时也能使用。
+    $core = Assert-SgLocalFile $script:SgCoreExe
+    if ((Get-SgDigest $core) -cne $script:SgCoreHash) { throw '维护核心与当前安装包不符。' }
+    [pscustomobject]@{Src=$core;Dst=(Assert-SgLocalFile (Join-Path $Target 'sg-r4-core.exe'))}
     foreach($name in 'uninstall.ps1','undo_install.ps1','apply_reg.ps1'){
         $dst=Assert-SgLocalFile (Join-Path $Target $name)
         [pscustomobject]@{Src=(Join-Path $Pkg $name);Dst=$dst}
@@ -398,6 +406,11 @@ function New-SgInstallPlan($Tx, [string]$Package, [bool]$Cloud, [bool]$Opt, [boo
     # Prepare both sets in full before stopping any process or changing the existing installation.
     $imePlan = @(New-SgFilePlan $Tx $system)
     $appPlan = @(New-SgFilePlan $Tx $items)
+    foreach ($change in $appPlan) {
+        if ($change.Src -eq $script:SgCoreExe -and $change.After -cne $script:SgCoreHash) {
+            throw '生成安装计划期间维护核心已变化。'
+        }
+    }
     if ($script:SgScriptHashes) {
         foreach ($item in $appPlan) {
             if ([IO.Path]::GetExtension($item.Src) -ne '.ps1') { continue }

@@ -46,12 +46,14 @@ if(!$gui.Extent.Text.Replace("`r",'').Contains($nativeText.Replace("`r",''))){th
 foreach($name in 'Get-SgExpanded','Get-SgRelative'){
     . ([scriptblock]::Create((Find-Function $gui $name)))
 }
-$uninstall=Read-Ast (Join-Path $stage 'uninstall.ps1')
-. ([scriptblock]::Create((Find-Function $uninstall 'Get-SgSystemHashes')))
+$uninstall = Read-Ast (Join-Path $Package 'uninstall.ps1')
+Assert-Order $uninstall.Extent.Text @("Op='PlanRemoval'", "Op='Detach'", "Op='RemoveFiles'")
+$catalog = [IO.File]::ReadAllText((Join-Path $root 'native\src\removal\catalog.json')) | ConvertFrom-Json
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $stage "repair_$Major.ps1"))))
 $profile=Get-RepairSources $Package
 $system=@(Get-SgSystemFiles $Package $Package)
-$hashes=Get-SgSystemHashes
+$hashes=@{}
+foreach($property in $catalog.$version.system.PSObject.Properties){$hashes[$property.Name]=$property.Value}
 if($hashes.Count -ne 8 -or $system.Count -ne 8){throw 'Expected eight system files'}
 foreach($pair in $system){
     $rel=$pair.Dst.Substring($Package.Length+1)
@@ -88,10 +90,10 @@ try{
             if(!$item.Dst.StartsWith($target+'\') -or $seen.ContainsKey($item.Dst) -or ![IO.File]::Exists($item.Src)){
                 throw "Bad source or destination $($item.Dst)"
             }
-            if($item.Dst -like '*.exe' -and !$known.ContainsKey($item.Dst)){throw "Missing program rule $($item.Dst)"}
+            if($item.Dst -like '*.exe' -and $item.Dst -ne "$target\sg-r4-core.exe" -and !$known.ContainsKey($item.Dst)){throw "Missing program rule $($item.Dst)"}
             $seen[$item.Dst]=$true
         }
-        if(!$seen["$target\$version\Install64.exe"] -or
+        if(!$seen["$target\sg-r4-core.exe"] -or !$seen["$target\$version\Install64.exe"] -or
             $cloud -ne [bool]$seen["$target\$version\PersonalCenter.cupf"] -or
             $opt -ne [bool]$seen["$target\$version\SGKaomoji.exe"] -or
             $hand -ne [bool]$seen["$target\Components\HandInput\1.1.0.3449\handinput.exe"]){
@@ -117,8 +119,23 @@ try{
     }
     Install-SgFiles $tx $changes
     Assert-SgFiles @($changes | Select-Object Src,Dst)
+    # 用实际安装函数生成清单并交给 Rust 只读预览，防止打包规则与卸载清单不一致。
+    $extras = @("$version\PinyinUp.exe","$version\SGDownload.exe",'SogouExe\SogouSvc.exe','SogouExe\HWSignatureEx.dll')
+    foreach ($name in $extras) { New-SgPlaceholder $tx (Join-Path $target $name) }
+    Save-SgFileRecord $target $version $items $extras -Transaction $tx
+    $plan = Invoke-SgCore $null @{
+        Op='PlanRemoval'; Target=@{Directory=$target;Version=$version}; Registered=$false
+    }
+    $expected = @($items | Where-Object { $_.Dst -notmatch '\.(scel|ssf|bak|txt)$' } | ForEach-Object { $_.Dst })
+    $expected += @($extras | ForEach-Object { Join-Path $target $_ })
+    foreach ($file in $expected) {
+        if ($file -notin $plan.Preview.Ready) { throw "Missing in Rust removal preview $file" }
+    }
+    Write-Output "PASS $Major $Variant | $($expected.Count) program files in real uninstall manifest"
+
     Stop-SgCore
     Resume-SgRollback
+    if ([IO.File]::Exists((Join-Path $target 'SGAI-files.json'))) { throw 'Manifest rollback failed' }
     foreach($change in $changes){
         if([IO.File]::Exists($change.Dst)){throw "Fixture rollback incomplete $($change.Dst)"}
     }

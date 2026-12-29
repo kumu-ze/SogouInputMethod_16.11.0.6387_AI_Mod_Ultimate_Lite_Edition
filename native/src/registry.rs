@@ -179,7 +179,7 @@ pub fn route(path: &str) -> Result<(HKEY, String, u32)> {
     Ok((HKEY_LOCAL_MACHINE, path, view))
 }
 pub struct Windows;
-struct Key(HKEY);
+pub(crate) struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
         unsafe {
@@ -198,6 +198,31 @@ fn wide(s: &str) -> Result<Vec<u16>> {
     Ok(s.encode_utf16().chain([0]).collect())
 }
 impl Key {
+    // 仅供卸载模块使用。相对路径与视图都来自代码中的固定表，不接收外部键名。
+    pub(crate) fn machine(path: &str, view: u32, mode: u32) -> Result<Option<Self>> {
+        let mut raw = ptr::null_mut();
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                wide(path)?.as_ptr(),
+                0,
+                view | mode,
+                &mut raw,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        checked(status).with_context(|| format!("无法核对登记 {path}"))?;
+        Ok(Some(Key(raw)))
+    }
+
+    pub(crate) fn remove_child(&self, name: &str) -> Result<()> {
+        ensure!(!name.is_empty() && !name.contains('\\'), "无效的子项名");
+        checked(unsafe { RegDeleteTreeW(self.0, wide(name)?.as_ptr()) })
+            .with_context(|| format!("注销失败 {name}"))
+    }
+
     fn open(path: &str, mode: u32) -> Result<Self> {
         let (base, sub, view) = route(path)?;
         let mut raw = ptr::null_mut();
@@ -207,9 +232,9 @@ impl Key {
     }
 }
 
-impl Backend for Windows {
-    fn read(&self, path: &str, name: &str) -> Result<Option<Data>> {
-        let key = Key::open(path, KEY_QUERY_VALUE)?;
+impl Key {
+    pub(crate) fn value(&self, name: &str) -> Result<Option<Data>> {
+        let key = self;
         let n = wide(name)?;
         let (mut ty, mut len) = (0, 0);
         let code = unsafe {
@@ -239,6 +264,11 @@ impl Backend for Windows {
             )
         })?;
         Ok(Some(Data::decode(ty, &data[..len as usize])?))
+    }
+}
+impl Backend for Windows {
+    fn read(&self, path: &str, name: &str) -> Result<Option<Data>> {
+        Key::open(path, KEY_QUERY_VALUE)?.value(name)
     }
     fn write(&self, path: &str, name: &str, value: Option<&Data>) -> Result<()> {
         let key = Key::open(path, KEY_SET_VALUE)?;

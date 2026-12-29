@@ -1,4 +1,4 @@
-"""Check both programs of every assembled 0.3 variant, without starting an installer."""
+"""Check the embedded worker in each single-file installer, without starting an installer."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "源码与构建脚本"))
 from build_core import WORKER, checked_module
 from verify_r4 import split_installer
+from package_format import CORE, read_blocks
 
 
 def x64(path):
@@ -20,17 +21,18 @@ def x64(path):
 
 
 def verify(directory):
-    core = directory / WORKER.name
-    worker = x64(core)
-    if worker != WORKER.read_bytes():
-        raise ValueError("Unexpected Rust core")
+    if (directory / WORKER.name).exists():
+        raise ValueError("Standalone worker found in single-file output")
+    worker = x64(WORKER)
     digest = hashlib.sha256(worker).hexdigest().upper()
     module = checked_module().read_text(encoding="utf-8-sig").encode("utf8")
-    lines = [f"{digest.lower()}  {core.name}"]
+    lines = []
     for major, version in (("11", "11.0"), ("16", "16.11")):
         for kind, label in (("lite", "无组件"), ("full", "可加组件")):
             path = directory / f"搜狗输入法{version}_AI魔改精简版（{label}）.exe"
             data = x64(path)
+            if read_blocks(data)[CORE] != worker:
+                raise ValueError(f"Embedded Rust core mismatch: {path.name}")
             gui, payload = split_installer(data)
             expected = ROOT / f"build_tmp/variant{major}/setup_gui_{major}_{kind}.ps1"
             if gui != expected.read_bytes() or module not in gui or digest.encode("ascii") not in gui:
