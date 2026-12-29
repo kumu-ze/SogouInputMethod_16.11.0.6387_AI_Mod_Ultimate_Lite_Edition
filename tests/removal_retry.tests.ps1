@@ -55,15 +55,24 @@ $dir = Join-Path $scratch 'SogouInput'
 $recordFile = Join-Path $dir 'SGAI-files.json'
 $resource = Join-Path $dir "$version\Resource.dll"
 $identity = Get-SgRemovalIdentity $version
+# 向导识别旧清单，Rust 最终执行清理。两侧不能接受不同的卸载器。
+$catalogPath = Join-Path $root 'native\src\removal\catalog.json'
+$catalog = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($catalogPath))
+$expected = $catalog.$version
+if (!$expected.legacy -or (Compare-Object $expected.legacy $identity.LegacyUninstallHashes) -or
+    $expected.program."$version\SGTool.exe" -ne $identity.ToolHash -or
+    $expected.program."$version\Resource.dll" -ne $identity.ResourceHash) {
+    throw "Removal identities out of sync for $version"
+}
 $program = Join-Path $Package "ProgramFiles\$version"
 $toolHash = Get-SgDigest (Join-Path $program 'SGTool.exe')
-if ($toolHash -ne $identity.Tool -or (Get-SgDigest (Join-Path $program 'Resource.dll')) -ne $identity.Resource) {
+if ($toolHash -ne $identity.ToolHash -or (Get-SgDigest (Join-Path $program 'Resource.dll')) -ne $identity.ResourceHash) {
     throw 'Program does not match pinned identities'
 }
 $items = @(
     @{Name="$version\SGTool.exe";Hash=$toolHash}
-    @{Name="$version\Resource.dll";Hash=$identity.Resource}
-    @{Name='uninstall.ps1';Hash=$identity.Previous}
+    @{Name="$version\Resource.dll";Hash=$identity.ResourceHash}
+    @{Name='uninstall.ps1';Hash=$identity.LegacyUninstallHashes[0]}
     @{Name='apply_reg.ps1';Hash=$script:SgScriptHashes['apply_reg.ps1']}
 )
 # 用模拟的 Program Files 和注册表重现首次卸载后重开向导的场景。
@@ -163,7 +172,7 @@ try {
     Expect-Failure { Start-SgRemovalWorker $dir ([byte[]]@(1)) } '校验失败'
     Start-SgRemovalWorker $dir $null
     if ((Invoke-SgCore $null @{Op='Version'}) -ne '0.4.0') { throw 'Bad worker handshake' }
-    foreach ($oldHash in $identity.Previous,$identity.Prior) {
+    foreach ($oldHash in $identity.LegacyUninstallHashes) {
         $items[2].Hash = $oldHash
         Write-Fixture $items
         $record = Read-SgRemovalRecord $dir $version

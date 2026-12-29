@@ -11,9 +11,9 @@ $preview=Join-Path $root 'build_tmp\ui-preview'
 if($SaveImages){[void][IO.Directory]::CreateDirectory($preview)}
 function Save-View([string]$Name) {
     [Windows.Forms.Application]::DoEvents()
-    $f.Refresh()
+    $mainWindow.Refresh()
     if(!$SaveImages){return}
-    Save-Window $f $Name
+    Save-Window $mainWindow $Name
 }
 function Save-Window($Window, [string]$Name) {
     [Windows.Forms.Application]::DoEvents()
@@ -22,7 +22,7 @@ function Save-Window($Window, [string]$Name) {
     try {
         $Window.DrawToBitmap($bmp,[Drawing.Rectangle]::new(0,0,$bmp.Width,$bmp.Height))
         # DrawToBitmap 只含客户区。四角和边缘应与页面同色，系统阴影在客户区之外。
-        $paper=$f.BackColor.ToArgb()
+        $paper=$mainWindow.BackColor.ToArgb()
         if ($paper -eq [Drawing.Color]::White.ToArgb() -or $paper -eq (Ink $accent).ToArgb()) {
             throw "Missing off-white background: $Name"
         }
@@ -78,7 +78,7 @@ function Test-RemovalDialog($id) {
         $review=New-SgRemovalDialog $VER $DefDest $purge
         try {
             $review.StartPosition='Manual'
-            $review.Location=$f.Location
+            $review.Location=$mainWindow.Location
             $review.Opacity=0
             $review.Show()
             if ($review.AcceptButton -ne $review.CancelButton -or $review.CancelButton.DialogResult -ne 'Cancel' -or
@@ -110,13 +110,13 @@ function Test-LogWindow($id) {
         '      皮肤目录已就绪，请将 .ssf 文件放到 C:\Program Files (x86)\SogouInput\Skins'
         '2026-12-28 11:36:25  提示  文件仍被占用，已保留 C:\Windows\System32\SogouTSF.ime'
         "[错误] 拒绝访问 C:\Program Files (x86)\SogouInput\$VER\Resource.dll"
-        "2026-12-28 11:36:25  错误  读取文件失败 C:\Users\Demo\AppData\LocalLow\SogouPY\LOG\IME\搜狗输入法$($short)_AI魔改精简版（$edition）_4800.log"
+        "2026-12-28 11:36:25  错误  读取文件失败 C:\Users\Demo\AppData\LocalLow\SogouPY\LOG\IME\搜狗输入法$($versionLabel)_AI魔改精简版（$edition）_4800.log"
     ) -join [Environment]::NewLine
     Test-LogExport $sample
     $viewer = New-SgLogWindow $sample '本次运行'
     try {
         $viewer.StartPosition='Manual'
-        $viewer.Location=$f.Location
+        $viewer.Location=$mainWindow.Location
         $viewer.Opacity=0
         $viewer.ShowInTaskbar=$false
         $viewer.Show()
@@ -162,7 +162,7 @@ function Test-Ui([string]$v,[string]$variant) {
     if($errors){throw $errors[0].Message}
     $text=$ast.Extent.Text
     $start=$text.IndexOf('# This module is embedded into setup_gui.ps1')
-    $end=$text.IndexOf('$f.ResumeLayout($true)',$start)
+    $end=$text.IndexOf('$mainWindow.ResumeLayout($true)',$start)
     if($start -lt 0 -or $end -lt 0){throw 'Missing UI boundaries'}
     # 预览只模拟内置核心的可用状态，不启动进程。
     $script:SgCoreImage = [byte[]]@(1)
@@ -180,13 +180,13 @@ function Test-Ui([string]$v,[string]$variant) {
     $DefDest='C:\Program Files (x86)\SogouInput'
     $exePath=(Get-Process -Id $PID).Path
     $log=[Windows.Forms.TextBox]::new()
-    $ui=$text.Substring($start,$end-$start)+'$f.ResumeLayout($true)'
+    $ui=$text.Substring($start,$end-$start)+'$mainWindow.ResumeLayout($true)'
     if ($ScreenHeight) {
         # 模拟可用工作区域，不更改系统分辨率，也不执行生成脚本的入口。
         $ui=$ui.Replace('[Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea',"[Drawing.Rectangle]::new(0,0,800,$ScreenHeight)")
     }
     . ([scriptblock]::Create($ui))
-    foreach($name in 'Set-SgAction','Update-EntryButtons','Update-SgOverview','Set-Working','Show-SgStep','Reset-SgDetection'){
+    foreach($name in 'Set-SgAction','Update-SgRemovalActions','Get-SgToolsHint','Update-SgInstallHeader','Update-EntryButtons','Update-SgOverview','Set-Working','Show-SgStep','Reset-SgDetection'){
         $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }
@@ -198,7 +198,7 @@ function Test-Ui([string]$v,[string]$variant) {
         if ($PreferHistory -and $script:testRestart) { return $script:testRestart }
         return [pscustomobject]@{Kind='None';Dir=$dir;Version='';Present=@();Reason=''}
     }
-    $tbDest.Add_TextChanged({Update-EntryButtons})
+    $installPathBox.Add_TextChanged({Update-EntryButtons})
     # Check event targets without invoking any real action or the host startup code.
     foreach($statement in $ast.EndBlock.Statements){
         if($statement.Extent.StartOffset -lt $end){continue}
@@ -211,33 +211,33 @@ function Test-Ui([string]$v,[string]$variant) {
     if ($ScreenHeight) { $id+="-800x$ScreenHeight" }
     try {
         Update-EntryButtons
-        $f.StartPosition='Manual'
-        $f.ShowInTaskbar=$false
-        $f.Location=[Drawing.Point]::new(-19000,-19000)
-        $f.Opacity=0
-        $f.Show()
+        $mainWindow.StartPosition='Manual'
+        $mainWindow.ShowInTaskbar=$false
+        $mainWindow.Location=[Drawing.Point]::new(-19000,-19000)
+        $mainWindow.Opacity=0
+        $mainWindow.Show()
         $tabInstall.Focus() | Out-Null
-        if(!$btnGo.Enabled -or !$top.Visible -or $foot.Visible -or $tools.Visible){throw 'Initial page'}
+        if(!$installButton.Enabled -or !$top.Visible -or $foot.Visible -or $tools.Visible){throw 'Initial page'}
         if($IsFull -and [bool]$chkCloud.Checked -ne $isV11){throw 'Unexpected cloud default'}
         if ($title.GetPreferredSize([Drawing.Size]::Empty).Width -gt $title.Width) { throw 'Wrapped product title' }
-        if ($ScreenHeight -and ($art.Visible -or !$compact -or $f.Width -gt 800 -or $f.Height -gt $ScreenHeight -or $mainPane.HorizontalScroll.Visible)) { throw "Narrow display layout: art=$($art.Visible), compact=$compact, size=$($f.Size), screen=$screen" }
+        if ($ScreenHeight -and ($art.Visible -or !$compact -or $mainWindow.Width -gt 800 -or $mainWindow.Height -gt $ScreenHeight -or $mainPane.HorizontalScroll.Visible)) { throw "Narrow display layout: art=$($art.Visible), compact=$compact, size=$($mainWindow.Size), screen=$screen" }
         foreach ($pane in $mainPane,$art,$body,$barTop,$top,$foot,$tools,$flow) {
-            if ($pane.BackColor -ne $f.BackColor) { throw 'Page background mismatch' }
+            if ($pane.BackColor -ne $mainWindow.BackColor) { throw 'Page background mismatch' }
         }
-        if ($tbDest.BackColor -ne [Drawing.Color]::White) { throw 'Directory field must stay white' }
+        if ($installPathBox.BackColor -ne [Drawing.Color]::White) { throw 'Directory field must stay white' }
         Save-View "$id-install"
         Test-LogWindow $id
         Test-RemovalDialog $id
         $script:SgCoreImage = $null
         Update-EntryButtons
-        if ($btnGo.Enabled -or $installNote.Text -notmatch '内置安装核心') { throw 'Missing engine not reported' }
+        if ($installButton.Enabled -or $installNote.Text -notmatch '内置安装核心') { throw 'Missing engine not reported' }
         $script:SgCoreImage = [byte[]]@(1)
         Update-EntryButtons
         Check-SgLayout $body
         $guide=New-SgGuide
         try{
             $guide.StartPosition='Manual'
-            $guide.Location=$f.Location
+            $guide.Location=$mainWindow.Location
             $guide.Opacity=0
             $guide.Show()
             [Windows.Forms.Application]::DoEvents()
@@ -280,9 +280,9 @@ function Test-Ui([string]$v,[string]$variant) {
         }
         $chkPurge.Checked = $true
         Reset-SgDetection $DefDest
-        if ($tbDest.Text -ne 'D:\tool\SogouInput' -or $retryPath.Text -ne $tbDest.Text -or
-            !$tbDest.ReadOnly -or $btnBr.Enabled) { throw 'Lost pending custom directory' }
-        if (!$btnRemove.Enabled -or $btnRemove.Text -ne '继续卸载' -or $btnGo.Enabled -or
+        if ($installPathBox.Text -ne 'D:\tool\SogouInput' -or $retryPath.Text -ne $installPathBox.Text -or
+            !$installPathBox.ReadOnly -or $browseFolderButton.Enabled) { throw 'Lost pending custom directory' }
+        if (!$btnRemove.Enabled -or $btnRemove.Text -ne '继续卸载' -or $installButton.Enabled -or
             $chkPurge.Checked -or $chkPurge.Enabled -or $btnRepair.Enabled) { throw 'File-only retry safeguards' }
         Save-View "$id-removal"
         Check-SgLayout $body
@@ -293,11 +293,20 @@ function Test-Ui([string]$v,[string]$variant) {
         if (!$foot.Visible -or !$retryCard.Visible -or $chkPurge.Visible -or $careActions.Visible) { throw 'Retry layout' }
         $script:testRestart=[pscustomobject]@{Kind='None';Dir='D:\tool\SogouInput';Version='';Present=@();Reason=''}
         Reset-SgDetection $DefDest
-        if ($tbDest.Text -ne 'D:\tool\SogouInput' -or $tbDest.ReadOnly -or !$btnBr.Enabled -or
+        if ($installPathBox.Text -ne 'D:\tool\SogouInput' -or $installPathBox.ReadOnly -or !$browseFolderButton.Enabled -or
             $btnRemove.Enabled -or $retryCard.Visible) { throw 'Finished removal must only suggest a directory' }
         $script:testRestart=$null
         Reset-SgDetection $DefDest
         $script:sgProbe=[pscustomobject]@{Kind='Same';Dir=$DefDest;Version=$VER;Reason=''}
+        Update-EntryButtons
+        $script:policyHint='Restricted'
+        Update-EntryButtons
+        if ($toolsHint.Text -notlike '已阻止搜狗联网*') { throw 'Missing offline tools hint' }
+        $script:runtimeWarning='测试重启提示'
+        Update-EntryButtons
+        if ($toolsHint.Text -notlike '请先重启*' -or $testBox.Enabled) { throw 'Restart hint must take priority' }
+        $script:runtimeWarning=''
+        $script:policyHint=''
         Update-EntryButtons
         if ($btnRemove.Text -ne '卸载') { throw 'Normal uninstall label not restored' }
         Check-SgLayout $body
@@ -309,11 +318,11 @@ function Test-Ui([string]$v,[string]$variant) {
         $tabInstall.PerformClick()
         $script:sgProbe=[pscustomobject]@{Kind='LegacyRust';Dir=$DefDest;Version=$VER;Reason='请用 SogouLite-Rust-x64.exe 选择「安装与维护」→「卸载」，重启后再安装。'}
         Update-EntryButtons
-        if($btnGo.Enabled -or $btnRemove.Enabled -or $btnRepair.Enabled -or $state.Text -notmatch '旧版 Rust' -or $installNote.Text -notmatch 'SogouLite-Rust'){throw 'Prototype guidance'}
+        if($installButton.Enabled -or $btnRemove.Enabled -or $btnRepair.Enabled -or $state.Text -notmatch '旧版 Rust' -or $installNote.Text -notmatch 'SogouLite-Rust'){throw 'Prototype guidance'}
         Save-View "$id-legacy"
         $script:sgProbe=[pscustomobject]@{Kind='Ambiguous';Dir=$DefDest;Version='';Reason='检测到多个安装位置，请先核对。'}
         Update-EntryButtons
-        if($btnGo.Enabled -or !$script:disabledMap[$btnGo].Visible -or $installNote.Text -ne $script:sgProbe.Reason){throw 'Blocked setup'}
+        if($installButton.Enabled -or !$script:disabledMap[$installButton].Visible -or $installNote.Text -ne $script:sgProbe.Reason){throw 'Blocked setup'}
         Check-SgLayout $body
         $script:sgProbe=$null
         Update-EntryButtons
@@ -351,9 +360,9 @@ function Test-Ui([string]$v,[string]$variant) {
         }
         Write-Output "PASS $id pages, log export, Issue, controls, component defaults, maintenance, confirmation and progress"
     }finally{
-        $f.Close()
+        $mainWindow.Close()
         $art.BackgroundImage.Dispose()
-        $f.Dispose()
+        $mainWindow.Dispose()
         $tipEntry.Dispose()
         $log.Dispose()
     }

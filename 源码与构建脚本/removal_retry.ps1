@@ -1,22 +1,26 @@
 ﻿# 旧向导可能已经注销输入服务，但它自身仍映射着 IME 和 Resource.dll。
 # 继续卸载只处理文件。不会重复注销、改联网策略或再次执行上次的资料清理。
-# 下面的旧摘要来自首次发布的单文件测试包，用于识别当时保留下来的清单。
+# 旧单文件测试包的清单没有独立核心，只接受已知卸载脚本摘要。测试会与 Rust 清单逐项对照。
 function Get-SgRemovalIdentity([string]$Version) {
     switch ($Version) {
         '16.11.0.6387' {
             return @{
-                Tool = '220F278258F8EE0ED416E052E993665098D89F28652F3567224F5ABDF399D7FF'
-                Resource = '901E0C3E3F1EFE5528E9A465E76E8FCCC4896EEAC72F878B7FC5F5A8B7A6BC08'
-                Prior = '7936016706AC68D506B1881355D51C6D96E86554FA7EC6FE97E7636E5F3E6D83'
-                Previous = '4BA1B75E8F7C3D92E4F5438A435EB512F4D3EA92F25FC8E5345B2F8B2625AD7B'
+                ToolHash = '220F278258F8EE0ED416E052E993665098D89F28652F3567224F5ABDF399D7FF'
+                ResourceHash = '901E0C3E3F1EFE5528E9A465E76E8FCCC4896EEAC72F878B7FC5F5A8B7A6BC08'
+                LegacyUninstallHashes = @(
+                    '4BA1B75E8F7C3D92E4F5438A435EB512F4D3EA92F25FC8E5345B2F8B2625AD7B'
+                    '7936016706AC68D506B1881355D51C6D96E86554FA7EC6FE97E7636E5F3E6D83'
+                )
             }
         }
         '11.0.0.4909' {
             return @{
-                Tool = 'DB5963ED656447708F3CD4E60CCD3E67239CEF8BC92FA87BA28055424B4741EE'
-                Resource = 'AE98B8A205AF19C6F23265A286834AA67521496411EDBAAEF2306A2A8554CB81'
-                Prior = '55ACA29F24A0A7A1F889B36D959F47E9C1C74B776EAEFBFB056CC07FB0938009'
-                Previous = 'CD8A82575FC8EA90B951089EE8DCD3EF4874E31C512094C49BAF7B08BA986694'
+                ToolHash = 'DB5963ED656447708F3CD4E60CCD3E67239CEF8BC92FA87BA28055424B4741EE'
+                ResourceHash = 'AE98B8A205AF19C6F23265A286834AA67521496411EDBAAEF2306A2A8554CB81'
+                LegacyUninstallHashes = @(
+                    'CD8A82575FC8EA90B951089EE8DCD3EF4874E31C512094C49BAF7B08BA986694'
+                    '55ACA29F24A0A7A1F889B36D959F47E9C1C74B776EAEFBFB056CC07FB0938009'
+                )
             }
         }
         default { throw '无法确认清单中的输入法版本。' }
@@ -84,12 +88,12 @@ function Read-SgRemovalRecord([string]$Directory, [string]$Version) {
         [void](Assert-SgLocalFile (Join-Path $dir $name))
         $hashes[$name] = $item.Hash
     }
-    $id = Get-SgRemovalIdentity $Version
-    if ($hashes["$Version\SGTool.exe"] -ne $id.Tool -or
-        $hashes["$Version\Resource.dll"] -ne $id.Resource -or
+    $identity = Get-SgRemovalIdentity $Version
+    if ($hashes["$Version\SGTool.exe"] -ne $identity.ToolHash -or
+        $hashes["$Version\Resource.dll"] -ne $identity.ResourceHash -or
         $hashes['apply_reg.ps1'] -ne $script:SgScriptHashes['apply_reg.ps1'] -or
         !$hashes['uninstall.ps1'] -or
-        (!$hashes['sg-r4-core.exe'] -and $hashes['uninstall.ps1'] -notin $id.Previous,$id.Prior) -or
+        (!$hashes['sg-r4-core.exe'] -and $hashes['uninstall.ps1'] -notin $identity.LegacyUninstallHashes) -or
         (Get-SgDigest $file) -ne $digest) {
         throw '清单与内置版本不一致或正在变化，已停止清理。'
     }
@@ -115,12 +119,12 @@ function Assert-SgDetached {
     if (Test-Path -LiteralPath (Join-Path (Get-SgStateRoot) 'active.json')) {
         throw '有未完成的安装，请先恢复中断。'
     }
-    $id = '{E7EA138E-69F8-11D7-A6EA-00065B844310}'
+    $inputServiceClsid = '{E7EA138E-69F8-11D7-A6EA-00065B844310}'
     foreach ($view in 'Registry64','Registry32') {
         $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
         try {
             foreach ($name in 'SogouInput','Microsoft\Windows\CurrentVersion\Uninstall\Sogou Input',
-                "Classes\CLSID\$id","Microsoft\CTF\TIP\$id") {
+                "Classes\CLSID\$inputServiceClsid","Microsoft\CTF\TIP\$inputServiceClsid") {
                 $key = $hklm.OpenSubKey("SOFTWARE\$name")
                 if ($key) {
                     $key.Dispose()
@@ -130,7 +134,7 @@ function Assert-SgDetached {
         } finally { $hklm.Dispose() }
     }
     foreach ($language in Get-WinUserLanguageList -ErrorAction Stop) {
-        if ($language.InputMethodTips -match [regex]::Escape($id)) {
+        if ($language.InputMethodTips -match [regex]::Escape($inputServiceClsid)) {
             throw '键盘列表中仍有搜狗，请先核对当前输入法。'
         }
     }

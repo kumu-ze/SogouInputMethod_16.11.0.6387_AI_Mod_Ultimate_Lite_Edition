@@ -10,8 +10,8 @@ function UiFont([single]$size,[bool]$bold=$false,[string]$face='Microsoft YaHei 
     $style=if($bold){[Drawing.FontStyle]::Bold}else{[Drawing.FontStyle]::Regular}
     return [Drawing.Font]::new($face,$size,$style,[Drawing.GraphicsUnit]::Pixel)
 }
-function Part($parent,$kind,$x,$y,$w,$h,$title='',$sz=10,$color='22313F',$bold=$false){
-    $c=switch($kind){
+function Part($parent,$kind,$x,$y,$width,$height,$title='',$fontSize=10,$color='22313F',$bold=$false){
+    $control=switch($kind){
         'Button' { [SgSetup.Action]::new() }
         'CheckBox' { [SgSetup.Choice]::new() }
         'Symbol' { [SgSetup.Symbol]::new() }
@@ -20,37 +20,37 @@ function Part($parent,$kind,$x,$y,$w,$h,$title='',$sz=10,$color='22313F',$bold=$
         'ProgressBar' { [SgSetup.Meter]::new() }
         default { New-Object ('Windows.Forms.'+$kind) }
     }
-    $c.SetBounds($x,$y,$w,$h)
-    $c.ForeColor=Ink $color
-    $c.Font=UiFont ($sz * 4/3) $bold
-    if($kind -in 'Button','CheckBox'){$c.Accent=Ink $accent}
+    $control.SetBounds($x,$y,$width,$height)
+    $control.ForeColor=Ink $color
+    $control.Font=UiFont ($fontSize * 4/3) $bold
+    if($kind -in 'Button','CheckBox'){$control.Accent=Ink $accent}
     if($kind -in 'Label','LinkLabel'){
-        $c.TextAlign='MiddleLeft'
-        $c.BackColor=[Drawing.Color]::Transparent
-        $c.UseMnemonic=$false
+        $control.TextAlign='MiddleLeft'
+        $control.BackColor=[Drawing.Color]::Transparent
+        $control.UseMnemonic=$false
     }
     # 页面继承窗口底色，表单输入区和卡片保留白底。
-    if($kind -eq 'Panel'){$c.BackColor=$parent.BackColor}
-    if($kind -eq 'Surface'){$c.BackColor=[Drawing.Color]::White}
-    $c.Text=$title
-    $parent.Controls.Add($c)
-    return $c
+    if($kind -eq 'Panel'){$control.BackColor=$parent.BackColor}
+    if($kind -eq 'Surface'){$control.BackColor=[Drawing.Color]::White}
+    $control.Text=$title
+    $parent.Controls.Add($control)
+    return $control
 }
-function ActionButton($parent,$x,$y,$w,$h,$text,$style='outline',[int]$icon=0){
+function ActionButton($parent,$x,$y,$width,$height,$text,$style='outline',[int]$icon=0){
     $strong=$style -in 'primary','tab','tint'
-    $b=Part $parent Button $x $y $w $h $text 10.5 '354553' $strong
-    $b.Kind=$style
-    $b.BackColor=[Drawing.Color]::White
-    if($icon){$b.Glyph=[string][char]$icon}
+    $button=Part $parent Button $x $y $width $height $text 10.5 '354553' $strong
+    $button.Kind=$style
+    $button.BackColor=[Drawing.Color]::White
+    if($icon){$button.Glyph=[string][char]$icon}
     switch($style){
-        'primary' {$b.BackColor=Ink $accent;$b.ForeColor=Ink 'FFFFFF';$b.Font=UiFont 16 $true}
-        'quiet' {$b.ForeColor=Ink '566673';$b.Font=UiFont 13}
-        'link' {$b.ForeColor=Ink $accent;$b.Font=UiFont 13.5}
-        'tab' {$b.ForeColor=Ink '687681'}
-        'tint' {$b.BackColor=Ink $tint;$b.ForeColor=Ink $accent}
-        'danger' {$b.BackColor=Ink 'FCEEF0';$b.ForeColor=Ink 'AD3441'}
+        'primary' {$button.BackColor=Ink $accent;$button.ForeColor=Ink 'FFFFFF';$button.Font=UiFont 16 $true}
+        'quiet' {$button.ForeColor=Ink '566673';$button.Font=UiFont 13}
+        'link' {$button.ForeColor=Ink $accent;$button.Font=UiFont 13.5}
+        'tab' {$button.ForeColor=Ink '687681'}
+        'tint' {$button.BackColor=Ink $tint;$button.ForeColor=Ink $accent}
+        'danger' {$button.BackColor=Ink 'FCEEF0';$button.ForeColor=Ink 'AD3441'}
     }
-    return $b
+    return $button
 }
 function UiGlyph($parent,[int]$x,[int]$y,[int]$size,[int]$code,[string]$color){
     $label=Part $parent Symbol $x $y ($size+8) ($size+8) ([string][char]$code) 10 $color
@@ -63,30 +63,30 @@ function Separator($parent,[int]$x,[int]$y,[int]$width){
     $rule=Part $parent Panel $x $y $width 1
     $rule.BackColor=[SgSetup.Outlines]::Divider
 }
-function InputLine($parent,$x,$y,$w,$h,$sz,[int]$icon=0){
-    $frame=Part $parent Surface $x $y $w $h
+function InputLine($parent,$x,$y,$width,$height,$fontSize,[int]$icon=0){
+    $frame=Part $parent Surface $x $y $width $height
     $frame.Edge=[SgSetup.Outlines]::Field
     $frame.Radius=12
-    $pad=15
+    $leftPadding=15
     if ($icon) {
-        UiGlyph $frame 12 ([int](($h-26)/2)) 18 $icon $accent
-        $pad = 45
+        UiGlyph $frame 12 ([int](($height-26)/2)) 18 $icon $accent
+        $leftPadding = 45
     }
-    $tb=Part $frame TextBox $pad 0 ($w-$pad-14) ($h-10) '' $sz '223442'
-    $tb.BorderStyle='None'
-    $tb.BackColor=$frame.BackColor
-    $tb.AutoSize=$true
-    $tb.Top=[int](($h-$tb.PreferredHeight)/2)
-    $tb.Add_Enter({$this.Parent.Edge=Ink $accent;$this.Parent.Invalidate()})
-    $tb.Add_Leave({$this.Parent.Edge=[SgSetup.Outlines]::Field;$this.Parent.Invalidate()})
+    $textBox=Part $frame TextBox $leftPadding 0 ($width-$leftPadding-14) ($height-10) '' $fontSize '223442'
+    $textBox.BorderStyle='None'
+    $textBox.BackColor=$frame.BackColor
+    $textBox.AutoSize=$true
+    $textBox.Top=[int](($height-$textBox.PreferredHeight)/2)
+    $textBox.Add_Enter({$this.Parent.Edge=Ink $accent;$this.Parent.Invalidate()})
+    $textBox.Add_Leave({$this.Parent.Edge=[SgSetup.Outlines]::Field;$this.Parent.Invalidate()})
     $frame.Add_Click({foreach($child in $this.Controls){if($child -is [Windows.Forms.TextBox]){[void]$child.Focus()}}})
-    return $tb
+    return $textBox
 }
 
 $accent='__COLOR__'
 $tint='__TINT__'
 $edition=if($IsFull){'可加组件版'}else{'无组件版'}
-$short='__LABEL__'
+$versionLabel='__LABEL__'
 $creditURL='__URL__'
 $screen=[Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
 # 小屏先收起插画，再缩减导航和页脚留白，保留全部操作和键盘焦点。
@@ -98,22 +98,22 @@ $navHeight = if ($compact) { 54 } else { 78 }
 $footerHeight = if ($compact) { 42 } else { 64 }
 $pageHeight = 492
 $height = $navHeight + $pageHeight + $footerHeight
-$f=[SgSetup.Window]::new($false,$true)
-$f.BackColor=Ink '__PAPER__'
-$f.SuspendLayout()
-$f.Text="搜狗拼音 $short · 安装与维护"
-$f.Font=UiFont 14
-$f.StartPosition='CenterScreen'
-$f.AutoScaleMode='None'
+$mainWindow=[SgSetup.Window]::new($false,$true)
+$mainWindow.BackColor=Ink '__PAPER__'
+$mainWindow.SuspendLayout()
+$mainWindow.Text="搜狗拼音 $versionLabel · 安装与维护"
+$mainWindow.Font=UiFont 14
+$mainWindow.StartPosition='CenterScreen'
+$mainWindow.AutoScaleMode='None'
 # 小屏滚动条留在内容面板内，窗口外的阴影交给 Windows 绘制。
 $viewHeight=[Math]::Min($height,$screen.Height-10)
-$bar=if($viewHeight -lt $height){[Windows.Forms.SystemInformation]::VerticalScrollBarWidth}else{0}
-$viewWidth=[Math]::Min(($artWidth+$contentWidth+$bar),($screen.Width-10))
-$f.Size=[Drawing.Size]::new(($viewWidth+2),($viewHeight+2))
-$mainPane=Part $f Panel 1 1 $viewWidth $viewHeight
+$scrollbarWidth=if($viewHeight -lt $height){[Windows.Forms.SystemInformation]::VerticalScrollBarWidth}else{0}
+$viewWidth=[Math]::Min(($artWidth+$contentWidth+$scrollbarWidth),($screen.Width-10))
+$mainWindow.Size=[Drawing.Size]::new(($viewWidth+2),($viewHeight+2))
+$mainPane=Part $mainWindow Panel 1 1 $viewWidth $viewHeight
 $mainPane.AutoScroll=$true
 $mainPane.AutoScrollMinSize=[Drawing.Size]::new(($artWidth+$contentWidth),$height)
-try{$f.Icon=[Drawing.Icon]::ExtractAssociatedIcon($exePath)}catch{}
+try{$mainWindow.Icon=[Drawing.Icon]::ExtractAssociatedIcon($exePath)}catch{}
 
 $art=Part $mainPane Panel 0 0 ([Math]::Max(1,$artWidth)) $height
 $art.Visible=($artWidth -gt 0)
@@ -123,15 +123,15 @@ $artStream=[IO.MemoryStream]::new([Convert]::FromBase64String('__ART__'))
 $original=[Drawing.Bitmap]::new($artStream)
 try {
     $anchor=[single]::Parse('__ANCHOR__',[Globalization.CultureInfo]::InvariantCulture)
-    $art.BackgroundImage=[SgSetup.Artwork]::Cover($original,$artWidth,$height,$anchor,(Ink $accent),$f.BackColor)
+    $art.BackgroundImage=[SgSetup.Artwork]::Cover($original,$artWidth,$height,$anchor,(Ink $accent),$mainWindow.BackColor)
     $art.BackgroundImageLayout='None'
 } finally { $original.Dispose(); $artStream.Dispose() }
 $posterTextWidth=[Math]::Max(202,$artWidth-42)
 $info=Part $art Label 28 ($height-88) $posterTextWidth 22 "R4    /    $VER" 10 'FFFFFF'
 $info.Font=UiFont 13 $true 'Segoe UI'
 $info.TextAlign='MiddleCenter'
-$f.EnableDrag($art)
-$f.EnableDrag($info)
+$mainWindow.EnableDrag($art)
+$mainWindow.EnableDrag($info)
 $credit=Part $art LinkLabel 28 ($height-60) $posterTextWidth 24 '插画  __CREDIT__  ↗' 9
 $credit.TextAlign='MiddleCenter'
 $credit.LinkColor=Ink 'E7EFF4'
@@ -142,10 +142,10 @@ $credit.Add_LinkClicked({try{Start-Process -FilePath $creditURL -ErrorAction Sto
 # 导航和窗口按钮分开，在安装期间仍允许最小化。关闭操作继续经过 FormClosing。
 $body=Part $mainPane Panel $artWidth 0 $contentWidth $height
 $body.TabIndex=0
-$f.EnableDrag($body)
+$mainWindow.EnableDrag($body)
 $barTop=Part $body Panel 0 0 502 $navHeight
 $barTop.TabIndex=0
-$f.EnableDrag($barTop)
+$mainWindow.EnableDrag($barTop)
 $barCenter=[int]($navHeight/2)
 $tabs=Part $barTop Surface 36 ($barCenter-23) 348 46
 $tabs.BackColor=Ink 'F1F4F8'
@@ -156,7 +156,7 @@ $tabCare=ActionButton $tabs 236 4 108 38 '维护管理' tab 0xE90F
 $btnPlan=ActionButton $barTop 397 ($barCenter-18) 98 36 '安装说明' quiet 0xE897
 $divider=Part $body Panel 502 ($barCenter-9) 1 18
 $divider.BackColor=[SgSetup.Outlines]::Divider
-$f.AddCaptionButtons($body,20,($barCenter-17))
+$mainWindow.AddCaptionButtons($body,20,($barCenter-17))
 $top=Part $body Panel 0 $navHeight $contentWidth $pageHeight
 $top.TabIndex=1
 $tools=Part $body Panel 0 $navHeight $contentWidth $pageHeight
@@ -180,8 +180,8 @@ function Set-SgView([int]$Index){
 $tabInstall.Add_Click({Set-SgView 0})
 $tabTools.Add_Click({Set-SgView 1})
 $tabCare.Add_Click({Set-SgView 2})
-$f.KeyPreview=$true
-$f.Add_KeyDown({
+$mainWindow.KeyPreview=$true
+$mainWindow.Add_KeyDown({
     param($sender,$eventArgs)
     if($eventArgs.Control -and $eventArgs.KeyCode -eq 'Tab' -and !$script:busy){
         $jump=if($eventArgs.Shift){2}else{1}
@@ -196,7 +196,7 @@ $rowWidth = $top.Width - 2 * $left
 # 不写死版本号的文字宽度，避免字体替换后标题折行或被包型标签挡住。
 $brand = Part $top Keycap $left 13 62 65 '' 10 $accent
 $brand.AccessibleName = '拼音'
-$title = Part $top Label 109 4 300 46 "搜狗拼音 $short" 22 '17283E' $true
+$title = Part $top Label 109 4 300 46 "搜狗拼音 $versionLabel" 22 '17283E' $true
 $title.Width = $title.GetPreferredSize([Drawing.Size]::Empty).Width + 4
 $badgeWidth = if ($IsFull) { 100 } else { 86 }
 $badge = Part $top Surface ($title.Right + 6) 15 $badgeWidth 28
@@ -208,17 +208,17 @@ $stateDot = Part $top Surface 114 61 8 8
 $stateDot.Radius = 4
 $state = Part $top Label 128 50 330 31 '' 10 '576B81'
 $btnDetect = ActionButton $top 460 47 115 36 '重新检测' link 0xE72C
-foreach ($grip in $top,$brand,$title,$badgeText,$state) { $f.EnableDrag($grip) }
+foreach ($grip in $top,$brand,$title,$badgeText,$state) { $mainWindow.EnableDrag($grip) }
 
 [void](Part $top Label 34 103 240 26 '安装位置' 11.4 '22334A' $true)
-$tbDest = InputLine $top $left 137 $rowWidth 50 10.6 0xE8B7
-$tbDest.Name = 'InstallDirectory'
-$tbDest.AccessibleName = '安装位置'
-$tbDest.Text = $DefDest
-$tbDest.Width = $rowWidth-164
-$pathRule = Part $tbDest.Parent Panel ($rowWidth-109) 14 1 22
+$installPathBox = InputLine $top $left 137 $rowWidth 50 10.6 0xE8B7
+$installPathBox.Name = 'InstallDirectory'
+$installPathBox.AccessibleName = '安装位置'
+$installPathBox.Text = $DefDest
+$installPathBox.Width = $rowWidth-164
+$pathRule = Part $installPathBox.Parent Panel ($rowWidth-109) 14 1 22
 $pathRule.BackColor = [SgSetup.Outlines]::Divider
-$btnBr = ActionButton $tbDest.Parent ($rowWidth-103) 6 96 38 '更改目录' link
+$browseFolderButton = ActionButton $installPathBox.Parent ($rowWidth-103) 6 96 38 '更改目录' link
 
 # 两种包型共用相同的下方提示区。组件保留系统复选框行为，整块都可点。
 $chkCloud=$null;$chkOpt=$null;$chkHand=$null
@@ -263,12 +263,12 @@ $chkAsk = Part $top CheckBox $left 430 205 44 '逐步确认安装' 10.5 '485C68'
 $jumpCare = ActionButton $top $left 429 196 46 '前往维护管理' tint 0xE90F
 $jumpCare.Visible = $false
 $jumpCare.Add_Click({ Set-SgView 2 })
-$btnGo = ActionButton $top 306 425 262 54 '开始安装' primary 0xE72A
+$installButton = ActionButton $top 306 425 262 54 '开始安装' primary 0xE72A
 
 # 试打与工具
 $trial=Part $tools Panel 0 0 $contentWidth 201
 $testTitle=Part $trial Label 33 8 338 46 '试试打字' 20 '17283E' $true
-$f.EnableDrag($testTitle)
+$mainWindow.EnableDrag($testTitle)
 $clearTest=ActionButton $trial 477 17 95 32 '清空' quiet 0xE894
 $testBox=InputLine $trial 36 69 $rowWidth 67 17 0xE765
 $testBox.Name='TypingTest'
@@ -305,7 +305,7 @@ function New-CareAction($Parent, [int]$X, [int]$Y, $Title, $Note, [int]$Icon) {
 
 # 维护页只有检测到残留时才显示文件列表。重试不提供删除资料的选项。
 $careHeading = Part $foot Label 33 8 358 46 '维护管理' 20 '17283E' $true
-$f.EnableDrag($careHeading)
+$mainWindow.EnableDrag($careHeading)
 $btnReboot=ActionButton $foot 446 14 130 35 '重启电脑' quiet 0xE777
 $status=Part $foot Label 34 56 535 48 '' 10.3 '526977'
 $status.AutoEllipsis=$true
@@ -428,7 +428,7 @@ $backHome.Add_Click({
 $footer = $navHeight + $pageHeight
 $linkY = $footer + [int](($footerHeight-32)/2)
 $btnLog=ActionButton $body 23 $linkY 110 32 '查看日志' quiet 0xE8A5
-$modCheck=ActionButton $body 312 $linkY 126 32 '检查更新' quiet 0xE895
+$modCheck=ActionButton $body 312 $linkY 126 32 '上游更新' quiet 0xE895
 $repo=Part $body LinkLabel 450 $linkY 119 32 'GitHub 仓库 ↗' 9.8
 $repo.TextAlign='MiddleRight'
 $repo.LinkColor=Ink '546875'
@@ -439,8 +439,8 @@ $tipEntry=New-Object Windows.Forms.ToolTip
 function New-SgRemovalDialog([string]$Version, [string]$Dir, [bool]$Purge) {
     $dlg=[SgSetup.Window]::new($false,$false)
     $dlg.Text=if($Purge){'确认卸载并删除数据'}else{'确认卸载'}
-    $dlg.Icon=$f.Icon
-    $dlg.BackColor=$f.BackColor
+    $dlg.Icon=$mainWindow.Icon
+    $dlg.BackColor=$mainWindow.BackColor
     $dlg.StartPosition='CenterParent'
     $dlg.ShowInTaskbar=$false
     $dlg.ClientSize=[Drawing.Size]::new(562,326)
@@ -479,11 +479,11 @@ function New-SgRemovalDialog([string]$Version, [string]$Dir, [bool]$Purge) {
 }
 
 function New-SgLogWindow([string]$Content, [string]$Source) {
-    $work = [Windows.Forms.Screen]::FromControl($f).WorkingArea
+    $work = [Windows.Forms.Screen]::FromControl($mainWindow).WorkingArea
     $size = [Drawing.Size]::new([Math]::Min(792,$work.Width-36), [Math]::Min(568,$work.Height-40))
     $window = [SgSetup.LogWindow]::new($Content, $VER, $edition, $Source, (Ink $accent), $size)
-    $window.Icon = $f.Icon
-    $window.BackColor = $f.BackColor
+    $window.Icon = $mainWindow.Icon
+    $window.BackColor = $mainWindow.BackColor
     return $window
 }
 
@@ -517,18 +517,18 @@ function New-SgGuide {
     )
     $guide=[SgSetup.Window]::new($false,$false)
     $guide.Text='安装说明'
-    $guide.Icon=$f.Icon
+    $guide.Icon=$mainWindow.Icon
     $guide.StartPosition='CenterParent'
     $guide.MaximizeBox=$false
     $guide.MinimizeBox=$false
     $guide.ShowInTaskbar=$false
     $guide.AutoScaleMode='None'
-    $guide.BackColor=$f.BackColor
-    $screen=[Windows.Forms.Screen]::FromControl($f).WorkingArea
+    $guide.BackColor=$mainWindow.BackColor
+    $screen=[Windows.Forms.Screen]::FromControl($mainWindow).WorkingArea
     $gw=[Math]::Min(668,$screen.Width-36)
     $gh=[Math]::Min(560,$screen.Height-72)
     $guide.ClientSize=[Drawing.Size]::new($gw,$gh)
-    $headline="搜狗拼音 $short  ·  $edition"
+    $headline="搜狗拼音 $versionLabel  ·  $edition"
     $guide.AddCaptionButtons($guide,16,10)
     $head=Part $guide Label 22 9 ($gw-83) 40 $headline 15 '162936' $true
     $guide.EnableDrag($head)
@@ -581,9 +581,9 @@ function New-SgGuide {
 }
 $btnPlan.Add_Click({
     $guide=New-SgGuide
-    try{[void]$guide.ShowDialog($f)}finally{$guide.Dispose()}
+    try{[void]$guide.ShowDialog($mainWindow)}finally{$guide.Dispose()}
 })
 
 $script:busy=$false
 Set-SgView 0
-$f.ResumeLayout($true)
+$mainWindow.ResumeLayout($true)

@@ -72,6 +72,7 @@ def build(major):
     modules = ('Controls.cs', 'Winter.cs', 'Window.cs', 'LogReport.cs', 'LogWindow.cs')
     ui = insert(ui, '__CONTROLS_CS__', '\n'.join(source(HERE / 'ui' / name) for name in modules))
     template = insert(template, '# INSERT_SETUP_UI', ui)
+    template = insert(template, '# INSERT_ENTRY_ACTIONS', source(HERE / 'ui/entry_actions.ps1'))
     hashes = ';'.join(f"'{key}'='{value}'" for key, value in script_hashes(major).items())
     template = insert(template, '__SCRIPT_HASHES__', '@{' + hashes + '}')
     template = insert(template, '# INSERT_INSTALL_SAFETY', source(checked_module()))
