@@ -21,17 +21,19 @@
   python build_11_packages.py stage      # 只组装并报告体积（不打包，向导未就绪时用）
 """
 import argparse, tempfile, zipfile
-import io, os, sys, shutil, struct, hashlib, subprocess, time
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+import os, sys, shutil, struct, hashlib, subprocess, time
+if not __debug__:
+    raise RuntimeError('禁止使用 -O 构建，内容自检依赖 assert。')
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..'))
 BASE = os.path.join(OUT, 'build_tmp', 'base11')
 VER = '11.0.0.4909'
 BODY = os.path.join(BASE, VER)
-STAGE11 = os.path.join(HERE, 'pkg_stage_11')          # install/uninstall/undo/apply_reg（#14 产出）
+SCRIPT_DIR = os.path.join(HERE, 'pkg_stage_11')
 WIZDIR = os.path.join(OUT, 'build_tmp', 'variant11')
-WORK = os.path.join(OUT, 'build_tmp', 'pack11_new')
 
 SEVEN_ZIP = os.environ.get('SEVEN_ZIP', r'C:\Program Files\7-Zip-Zstandard\7z.exe')
 SEVEN_R = os.environ.get('SEVEN_R') or shutil.which('7zr.exe') or os.path.join(OUT,'build_tmp','7zr.exe')
@@ -208,16 +210,9 @@ def stage_hand_input(pkg):
                 shutil.copyfileobj(src, out)
 
 
-def stage(with_cloud_opt, scratch=None):
-    work=os.path.realpath(WORK)
-    if os.path.dirname(work)!=os.path.realpath(os.path.join(OUT,'build_tmp')) or os.path.basename(work) not in ('pack11_new','pack16_native'):
-        raise ValueError(work)
-    if scratch is None:
-        if os.path.isdir(work):shutil.rmtree(work)
-    else:
-        # 新版构建在每个变体独立的临时目录中运行，避免清空之前的工作副本。
-        work = scratch
-    pkg = os.path.join(work, 'pkg')
+def stage(with_cloud_opt, scratch):
+    # Callers own their temporary directory, and an existing package is never reused.
+    pkg = os.path.join(scratch, 'pkg')
     os.makedirs(pkg)
     stats = {'core': 0, 'cloud': 0, 'opt': 0, 'drop': 0}
     dropped = []
@@ -251,7 +246,7 @@ def stage(with_cloud_opt, scratch=None):
                 raise ValueError('云运行库来源发生变化：' + arc)
             copy_to(path, pkg, arc)
         stage_hand_input(pkg)
-        copy_to(os.path.join(HERE, 'SgDaily.html'), pkg, 'Optional/RichInput/SgDaily.html')
+        copy_to(os.path.join(HERE, 'shared', 'SgDaily.html'), pkg, 'Optional/RichInput/SgDaily.html')
     # 系统 IME
     for src, arc in IME_MAP:
         assert os.path.isfile(src), '缺系统 IME：' + src
@@ -262,12 +257,10 @@ def stage(with_cloud_opt, scratch=None):
         assert os.path.getsize(src) > 0, 'UI 宿主是 0 字节占位，不可进包：' + src
         copy_to(src, pkg, arc)
     # 安装/卸载/回退/注册表脚本（#14 产出后自动进包）
-    if os.path.isdir(STAGE11):
-        for f in os.listdir(STAGE11):
-            if f.lower().endswith(('.ps1', '.txt', '.exe', '.dat')):
-                shutil.copyfile(os.path.join(STAGE11, f), os.path.join(pkg, f))
-    for name in ('cloud_maintenance.ps1','cloud_inventory.json'):
-        copy_to(os.path.join(HERE,name),pkg,name)
+    for name in ('uninstall.ps1', 'undo_install.ps1', 'apply_reg.ps1', REPAIR):
+        copy_to(os.path.join(SCRIPT_DIR, name), pkg, name)
+    for name in ('install.ps1', 'install_safety.ps1', 'ime_support.ps1', 'network_cache.ps1', 'cloud_maintenance.ps1', 'cloud_inventory.json'):
+        copy_to(os.path.join(HERE, 'shared', name), pkg, name)
     copy_to(other_uninstall(), pkg, 'uninstall_other.ps1')
     print('组装：core %d / cloud %d / opt %d / 删 %d' %
           (stats['core'], stats['cloud'], stats['opt'], stats['drop']))
@@ -304,16 +297,15 @@ def check_content(pkg, with_cloud_opt):
     for f in set(want) - runtime:
         if f.rsplit('/',1)[-1].lower() in {'libcef.dll','cef.pak','chrome_elf.dll','icudtl.dat'}:
             raise ValueError('运行库混入其他目录：' + f)
-    for script, origin in [('uninstall.ps1', os.path.join(STAGE11,'uninstall.ps1')),
+    for script, origin in [('uninstall.ps1', os.path.join(SCRIPT_DIR,'uninstall.ps1')),
                            ('uninstall_other.ps1', other_uninstall())]:
         digest = sha256(origin)
         if script not in want or sha256(os.path.join(pkg,script)) != digest:
             raise ValueError('卸载脚本内容不符：' + script)
-        for version in ('11', '16'):
-            gui = os.path.join(HERE, 'setup_gui_' + version + '.ps1')
-            with open(gui, encoding='utf-8-sig') as f:
-                if digest not in f.read().lower():
-                    raise ValueError('请核对卸载脚本换行及向导中的摘要：' + origin + ' / ' + gui)
+        undo = os.path.join(os.path.dirname(origin), 'undo_install.ps1')
+        with open(undo, encoding='utf-8-sig') as f:
+            if digest not in f.read().lower():
+                raise ValueError('回退入口中的卸载脚本摘要未更新 ' + origin)
     leaked = names & BANNED
     assert not leaked, '黑名单文件漏进载荷：%s' % leaked
     assert not any('/AllSkin/' in f or f.startswith('AllSkin/') for f in want), 'AllSkin 漏进包'
@@ -332,12 +324,12 @@ def check_content(pkg, with_cloud_opt):
             'SysWOW64/IME/SogouPY/SogouWin10Setup.exe',
             'ProgramFiles/SogouExe/SogouExe.exe']
     need += ['ProgramFiles/%s/%s' % (VER,n) for n in CORE_REQUIRED]
-    need += ['ime_support.ps1', REPAIR, 'apply_reg.ps1', 'install.ps1', 'undo_install.ps1', 'network_cache.ps1']
+    need += ['install_safety.ps1', 'ime_support.ps1', REPAIR, 'apply_reg.ps1', 'install.ps1', 'undo_install.ps1', 'network_cache.ps1']
     if any(f.startswith('RepairTools/') for f in want):
         raise ValueError('R4 已移除官包修复工具')
     if with_cloud_opt:
         page = 'Optional/RichInput/SgDaily.html'
-        if page not in want or sha256(os.path.join(pkg, page)) != sha256(os.path.join(HERE, 'SgDaily.html')):
+        if page not in want or sha256(os.path.join(pkg, page)) != sha256(os.path.join(HERE, 'shared', 'SgDaily.html')):
             raise ValueError('富输入页面缺失或内容不符')
         if sum(f.startswith('HandInput/1.1.0.3449/') for f in want) != 13:
             raise ValueError('手写组件清单异常')
@@ -403,22 +395,24 @@ def verify(out_exe, pkg, want):
     chk = open(out_exe, 'rb').read()
     assert chk[-8:] == MARKER_X, '尾部标记不对'
     lenX = struct.unpack('<q', chk[-16:-8])[0]
+    if not 0 < lenX < len(chk) - 32:
+        raise ValueError('解包工具长度异常')
     offX = len(chk) - 16 - lenX
     assert chk[offX:offX + lenX] == open(SEVEN_R, 'rb').read(), '7zr.exe 内容不对'
     assert chk[offX - 8:offX] == MARKER, '载荷块标记不对'
     lenP = struct.unpack('<q', chk[offX - 16:offX - 8])[0]
+    if not 0 < lenP < offX - 16:
+        raise ValueError('载荷长度异常')
     offP = offX - 16 - lenP
     blob = chk[offP:offP + lenP]
     for tool in (SEVEN_R, 'tar'):
         tmp = os.path.join(os.path.dirname(pkg), 'verify_' + os.path.basename(tool).replace('.', '_'))
-        if os.path.isdir(tmp):
-            shutil.rmtree(tmp)
-        os.makedirs(tmp)
+        os.makedirs(tmp, exist_ok=False)
         arc = os.path.join(tmp, 'p.7z')
         with open(arc, 'wb') as f:
             f.write(blob)
         if tool == 'tar':
-            cmd = ['tar', '-xf', arc, '-C', tmp]
+            cmd = [os.path.join(os.environ['SystemRoot'], 'System32', 'tar.exe'), '-xf', arc, '-C', tmp]
         else:
             cmd = [tool, 'x', arc, '-o' + tmp, '-y', '-bso0', '-bsp0']
         r = subprocess.run(cmd, capture_output=True, text=True)
@@ -431,7 +425,7 @@ def verify(out_exe, pkg, want):
             a = sha256(os.path.join(pkg, f.replace('/', os.sep)))
             b = sha256(os.path.join(vpkg, f.replace('/', os.sep)))
             assert a == b, '%s 内容不一致：%s' % (tool, f)
-        shutil.rmtree(tmp, ignore_errors=True)
+        # Cleaned up by the owning TemporaryDirectory.
     print('  校验通过：7zr.exe 与系统 tar.exe 双解逐文件哈希一致（%d 项）' % len(want))
 
 
@@ -448,8 +442,9 @@ def main():
             parser.error('stage 仅适用于组装自检')
         for variant, _, with_co, _ in TARGETS:
             print('\n== %s（仅组装）==' % variant)
-            pkg, _ = stage(with_co)
-            check_content(pkg, with_co)
+            with tempfile.TemporaryDirectory(prefix='sg_check_', dir=os.path.join(OUT, 'build_tmp')) as tmp:
+                pkg, _ = stage(with_co, tmp)
+                check_content(pkg, with_co)
         return
     if args.payload_only and not args.output:
         parser.error('--payload-only 需要 --output')
@@ -459,7 +454,7 @@ def main():
         if args.mode and variant != args.mode:
             continue
         print('\n== %s ==' % variant)
-        assert os.path.isdir(STAGE11), '缺安装脚本：' + STAGE11
+        assert os.path.isdir(SCRIPT_DIR), '缺安装脚本：' + SCRIPT_DIR
         with tempfile.TemporaryDirectory(prefix='sg_' + variant + '_', dir=os.path.join(OUT,'build_tmp')) as tmp:
             pkg, _ = stage(with_co, tmp)
             want = check_content(pkg, with_co)
@@ -482,6 +477,17 @@ def main():
 
 def merge_wizard(wizard, arc, out, pkg, want):
     base = open(wizard, 'rb').read()
+    # Refuse a stale ps2exe executable after the template or a pinned script was changed.
+    kind = 'full' if 'Cloud' in os.listdir(pkg) else 'lite'
+    source = os.path.join(WIZDIR, 'setup_gui_' + VER.split('.')[0] + '_' + kind + '.ps1')
+    with open(source, 'rb') as stream:
+        gui = stream.read()
+    if gui not in base:
+        raise ValueError('向导与生成脚本不同，请重新编译 ' + wizard)
+    for name in ('uninstall.ps1', 'uninstall_other.ps1', 'undo_install.ps1', 'apply_reg.ps1', 'ime_support.ps1', REPAIR):
+        digest = sha256(os.path.join(pkg, name))
+        if ("'%s'='%s'" % (name, digest)).encode('ascii') not in gui:
+            raise ValueError('向导中的脚本摘要已过期，请重新生成和编译 ' + name)
     payload = open(arc, 'rb').read()
     sevenr = open(SEVEN_R, 'rb').read()
     data = (base + payload + struct.pack('<q', len(payload)) + MARKER +

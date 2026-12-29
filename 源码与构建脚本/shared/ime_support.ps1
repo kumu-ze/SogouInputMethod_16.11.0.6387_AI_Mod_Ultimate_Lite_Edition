@@ -34,23 +34,12 @@ function Assert-SogouImeFiles([string]$BaseDir) {
         }
     }
 }
-function Install-SogouHand([string]$SourceRoot,[string]$TargetRoot,$KeepFiles) {
+function Assert-SogouHand([string]$SourceRoot) {
     $from = Join-Path $SourceRoot 'HandInput\1.1.0.3449'
-    $rel = 'Components\HandInput\1.1.0.3449'
-    $to = Join-Path $TargetRoot $rel
     $files = @(Get-ChildItem -LiteralPath $from -File -ErrorAction Stop)
     if ($files.Count -ne 13 -or $files.Name -notcontains 'handinput.exe' -or
         $files.Name -notcontains 'singleEngine.dll' -or $files.Name -notcontains 'overlapEngine.dll') {
         throw '手写输入组件不完整'
-    }
-    & robocopy $from $to /E /R:2 /W:1 /NFL /NDL /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "手写输入文件复制失败 $LASTEXITCODE" }
-    foreach ($item in $files) {
-        $out = Join-Path $to $item.Name
-        if ((Get-FileHash -LiteralPath $out -ErrorAction Stop).Hash -ne (Get-FileHash -LiteralPath $item.FullName -ErrorAction Stop).Hash) {
-            throw "手写输入文件校验失败 $out"
-        }
-        [void]$KeepFiles.Add(($rel + '\' + $item.Name).ToLower())
     }
 }
 function Set-SogouHandShortcut([string]$Menu,[string]$TargetRoot,[bool]$Selected) {
@@ -149,7 +138,7 @@ function Get-SogouHostsText([string]$Before,$Policy,[string]$OnlyRemove=''){
     }
     return $result.ToString()
 }
-function Set-SogouHosts([string]$File,$Policy,[string]$BackupFolder,[string]$OnlyRemove=''){
+function Set-SogouHosts([string]$File,$Policy,[string]$BackupFolder,[string]$OnlyRemove='',$Transaction=$null){
     $ErrorActionPreference='Stop'
     $raw=[IO.File]::ReadAllBytes($File)
     # Preserve all bytes outside the two managed sections, including BOM-less UTF-8 and ANSI.
@@ -161,14 +150,18 @@ function Set-SogouHosts([string]$File,$Policy,[string]$BackupFolder,[string]$Onl
     $before=$enc.GetString($raw,$skip,$raw.Length-$skip)
     $after=Get-SogouHostsText $before $Policy $OnlyRemove
     if($before -ceq $after){return}
-    [void][IO.Directory]::CreateDirectory($BackupFolder)
+    if(!$Transaction){[void][IO.Directory]::CreateDirectory($BackupFolder)}
     $id=[guid]::NewGuid().ToString('N')
     $temp=$File+'.'+$id+'.new'
     $backup=Join-Path $BackupFolder ('hosts.'+$id+'.bak')
     try{
         [IO.File]::WriteAllText($temp,$after,$enc)
         if(![Linq.Enumerable]::SequenceEqual([byte[]]$raw,[IO.File]::ReadAllBytes($File))){throw 'hosts 已被其他程序修改，请重试。'}
-        [IO.File]::Replace($temp,$File,$backup)
+        if($Transaction){
+            $changes=@(New-SgFilePlan $Transaction @([pscustomobject]@{Src=$temp;Dst=$File}))
+            if(![Linq.Enumerable]::SequenceEqual([byte[]]$raw,[IO.File]::ReadAllBytes($File))){throw 'hosts 已改变。'}
+            Install-SgFiles $Transaction $changes
+        }else{[IO.File]::Replace($temp,$File,$backup)}
     }finally{if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}}
 }
 function Get-SogouKnownPrograms([string]$base){
@@ -268,7 +261,7 @@ function Get-SogouManagedNetworkRules($Plan,[string]$Store,[string]$OnlyPrefix='
         [pscustomobject]@{Rule=$r;Path=$p;Legacy=$legacy}
     }
 }
-function Test-SogouNetworkPolicy([string]$Target,[string]$Version,[bool]$Online){
+function Test-SogouNetworkPolicy([string]$Target,[string]$Version,[bool]$Online,[string[]]$IgnoreNames=@()){
     $ErrorActionPreference='Stop'
     try{
         $plan=Get-SogouNetworkPlan $Target $Version $Online
@@ -282,6 +275,7 @@ function Test-SogouNetworkPolicy([string]$Target,[string]$Version,[bool]$Online)
         $found=@{}
         foreach($row in Get-SogouManagedNetworkRules $plan 'ActiveStore'){
             $r=$row.Rule
+            if($r.Name -in $IgnoreNames){continue}
             $key="$($r.Direction)|$($row.Path)"
             $states=@(([string]$r.EnforcementStatus -split '[,\s]+') | Where-Object {$_})
             $active=($states -contains 'Enforced' -or $states -contains 'Full') -and
@@ -295,10 +289,15 @@ function Test-SogouNetworkPolicy([string]$Target,[string]$Version,[bool]$Online)
         return ($found.Count -gt 0 -and $found.Count -eq $plan.Rules.Count)
     }catch{return $false}
 }
-function Set-SogouNetwork([string]$Target,[string]$Version,[bool]$Online,[scriptblock]$OnProgress=$null){
+function Set-SogouNetwork([string]$Target,[string]$Version,[bool]$Online,[scriptblock]$OnProgress=$null,$Transaction=$null){
     $ErrorActionPreference='Stop'
     $plan=Get-SogouNetworkPlan $Target $Version $Online
     $old=@(Get-SogouManagedNetworkRules $plan 'PersistentStore' | ForEach-Object {$_.Rule})
+    $names=@(foreach($id in $plan.Rules.Keys){'SGAI-v2-'+[guid]::NewGuid().ToString('N')})
+    if($Transaction){
+        $Transaction.OldRules=$old
+        Add-SgRecord $Transaction @{Kind='Rules';Names=$names}
+    }
     $added=@()
     $inCount=0
     try{
@@ -306,17 +305,17 @@ function Set-SogouNetwork([string]$Target,[string]$Version,[bool]$Online,[script
             $row=$plan.Rules[$key]
             $kind=if($row.Direction -eq 'Inbound'){$inCount++;'BlockIn'}else{'BlockOut'}
             $label=$plan.Policy.Prefix+'-'+$kind+'-'+[IO.Path]::GetFileNameWithoutExtension($row.Path)+'-'+$added.Count
-            $added+=New-NetFirewallRule -PolicyStore PersistentStore -Name ('SGAI-v2-'+[guid]::NewGuid().ToString('N')) -DisplayName $label -Group 'SGAI.Managed.Network.v2' -Direction $row.Direction -Action Block -Program $row.Path -Profile Any -Enabled True -ErrorAction Stop
+            $added+=New-NetFirewallRule -PolicyStore PersistentStore -Name $names[$added.Count] -DisplayName $label -Group 'SGAI.Managed.Network.v2' -Direction $row.Direction -Action Block -Program $row.Path -Profile Any -Enabled True -ErrorAction Stop
             if($OnProgress){& $OnProgress $added.Count $plan.Rules.Count | Out-Null}
         }
-        Set-SogouHosts $plan.Hosts $plan.Policy (Join-Path $env:ProgramData 'SGAIInstall')
+        Set-SogouHosts $plan.Hosts $plan.Policy (Join-Path $env:ProgramData 'SGAIInstall') -Transaction $Transaction
     }catch{
         if($added.Count){$added|Remove-NetFirewallRule -ErrorAction SilentlyContinue}
         throw
     }
     Clear-DnsClientCache -ErrorAction SilentlyContinue
     # 全部新限制都已安装后再回收旧规则。回收中断时保留新限制，下次刷新可重试。
-    if($old.Count){$old|Remove-NetFirewallRule -ErrorAction Stop}
+    if(!$Transaction -and $old.Count){$old|Remove-NetFirewallRule -ErrorAction Stop}
     return ("已写入本包规则。阻止入站 {0} 条、出站 {1} 条。{2} 个云相关程序沿用系统出站策略，未新增放行。" -f $inCount,($added.Count-$inCount),$plan.Policy.Allowed.Count)
 }
 function Assert-SgUpdatePath([string]$Path){
@@ -531,51 +530,6 @@ function Set-SgLegacySettings([string]$Target,[string]$Version){
     $lnk.Description='搜狗输入法属性设置'
     $lnk.Save()
 }
-function Install-SgCef([string]$Package,[string]$Version,[string]$Shared,[string]$Profile){
-    if($Version -ne '16.11.0.6387'){return}
-    $ErrorActionPreference='Stop'
-    $from=Join-Path $Package 'CEFRuntime'
-    $to=Join-Path $Shared 'SGAIAssistant\Browser'
-    $backup=Join-Path $Shared ('SGAIInstall\BrowserBackups\'+[guid]::NewGuid().ToString('N'))
-    $refs=Get-SgCefManifest
-    foreach($rel in $refs.Keys){
-        $src=Join-Path $from $rel
-        Assert-SgUpdatePath $src
-        if(![IO.File]::Exists($src) -or (Get-FileHash -LiteralPath $src).Hash -ne $refs[$rel]){throw "缺少匹配的 CEF 文件，请使用 16.11 可加组件版。$rel"}
-        Assert-SgUpdatePath (Join-Path $to $rel)
-    }
-    Assert-SgUpdatePath $backup
-    foreach($rel in $refs.Keys){
-        $f=Get-Item -LiteralPath (Join-Path $from $rel)
-        $dst=Join-Path $to $rel
-        $expected=$refs[$rel]
-        if([IO.File]::Exists($dst)){
-            $old=(Get-FileHash -LiteralPath $dst).Hash
-            if($old -eq $expected){continue}
-            if($old -ne '530EE4057D3A3DC35684684E51627A9B27BEF4AD56CBF37DDCED2507799DCDFF' -or $rel -notin 'SGMiniBrowserHelperHost.dll','SG1.0.0.10.dll','SGMiniBrowserHelperHost1.0.0.10.dll'){
-                throw "现有网页运行库与配套文件不同，已保留原件。请核对 $dst"
-            }
-            [void][IO.Directory]::CreateDirectory($backup)
-            [IO.File]::Copy($dst,(Join-Path $backup $rel))
-        }
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
-        [IO.File]::Copy($f.FullName,$dst,$true)
-        if((Get-FileHash -LiteralPath $dst).Hash -ne $expected){throw "网页运行库校验失败 $rel"}
-    }
-}
-function Install-SogouRuntime([string]$Package,[string]$Version,[string]$Shared,[string]$Profile,[bool]$Cloud=$false){
-    if($Version -ne '16.11.0.6387'){return}
-    $ErrorActionPreference='Stop'
-    if($Cloud){Install-SgCef $Package $Version $Shared $Profile}
-    else{Remove-SgCef $Shared}
-    $seed=Join-Path $Package 'DictSeed\sgim_gd_em_ext.bin'
-    $local=Join-Path $Profile 'AppData\LocalLow\SogouPY.users\00000001\sgim_gd_em_ext.bin'
-    if([IO.File]::Exists($seed) -and ![IO.File]::Exists($local)){
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($local))
-        [IO.File]::Copy($seed,$local,$false)
-    }
-}
-
 function Get-SgSkinLocation([string]$Profile){
     $ll=Join-Path $Profile 'AppData\LocalLow'
     $profiles=Join-Path $ll 'SogouPY.users'
@@ -596,7 +550,7 @@ function Get-SgSkinLocation([string]$Profile){
     if($found.Count -eq 1){return $found[0]}
     return (Join-Path $profiles '00000001\AllSkin')
 }
-function Save-SgFileRecord([string]$Target,[string]$Version,$Items,[string[]]$Extra){
+function Save-SgFileRecord([string]$Target,[string]$Version,$Items,[string[]]$Extra,$Transaction=$null){
     $ErrorActionPreference='Stop'
     $dir=[IO.Path]::GetFullPath($Target).TrimEnd('\')
     $list=New-Object System.Collections.ArrayList
@@ -620,6 +574,10 @@ function Save-SgFileRecord([string]$Target,[string]$Version,$Items,[string[]]$Ex
     $tmp=$out+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
     $data=[pscustomobject]@{Version=$Version;Location=$dir;Items=@($list)}
     [IO.File]::WriteAllText($tmp,($data|ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($true))
-    Move-Item -LiteralPath $tmp -Destination $out -Force -ErrorAction Stop
+    try{
+        if($Transaction){
+            $changes=@(New-SgFilePlan $Transaction @([pscustomobject]@{Src=$tmp;Dst=$out}))
+            Install-SgFiles $Transaction $changes
+        }else{Move-Item -LiteralPath $tmp -Destination $out -Force -ErrorAction Stop}
+    }finally{if([IO.File]::Exists($tmp)){[IO.File]::Delete($tmp)}}
 }
-

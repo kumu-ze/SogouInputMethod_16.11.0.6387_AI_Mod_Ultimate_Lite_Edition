@@ -1,7 +1,16 @@
 """16.11 x64 native build. Run from this folder after generating and compiling the GUI variants."""
 import os,sys,struct,hashlib
 from pathlib import Path as P
-import build_11_packages as base
+import importlib.util
+import sys
+
+# The version-specific overrides below must not mutate an imported 11.0 builder.
+spec = importlib.util.spec_from_file_location('sogou16_base', P(__file__).with_name('build_11_packages.py'))
+base = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(base)
+if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
 src=P(__file__).resolve().parent
 root=src.parent
 ver='16.11.0.6387'
@@ -15,8 +24,7 @@ base.EXTRA_MAP=[(str(official/'SogouExe/SogouExe.exe'),'ProgramFiles/SogouExe/So
 base.BASE=str(official)
 base.VER=ver
 base.BODY=str(orig)
-base.WORK=str(root/'build_tmp/pack16_native')
-base.STAGE11=str(src/'pkg_stage_16')
+base.SCRIPT_DIR=str(src/'pkg_stage_16')
 base.WIZDIR=str(root/'build_tmp/variant16')
 base.TARGETS=[(key,str(P(base.WIZDIR)/P(path).name),co,name.replace('11.0','16.11')) for key,path,co,name in base.TARGETS]
 base.CORE_FILES=(base.CORE_FILES-{ 'SogouPY7.ime','sysmodel.bin','sgutil.dll','Punctures.ini' }) | {

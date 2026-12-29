@@ -1,35 +1,48 @@
-R4 · Windows x64 构建与核对
+R4 安装器维护分支 · Windows x64
 
-来源与范围
+工程入口
 
-11.0.0.4909 和 16.11.0.6387 各有无组件版、可加组件版。两份 setup_gui 模板由四个 R4 安装器内嵌的 PowerShell 脚本还原，沿用仓库里的 build_variants 生成器和图片。pkg_stage_11、pkg_stage_16 中的脚本与 SgDaily.html 取自相应发布包。两个向导的“开始安装”按钮调用各自模板内的 Invoke-SgSelectedInstall。修改安装逻辑时还需核对包里的独立 install.ps1。
+两个引擎版本分别为 11.0.0.4909 和 16.11.0.6387，各有无组件版和可加组件版。setup_gui.ps1 是公共模板，需要生成后编译。build_variants.py 负责填入版本、包型、图片、共用模块和脚本摘要。build_variants_11.py 与 build_variants_16.py 为兼容入口。
 
-打包使用仓库原有的 Python 工程，根据 R4 文件清单调整了组装和自检。发布包中没有作者的完整 Python 工程。SgDaily.html 仅进入可加组件版，两个版本都不再附带 RepairTools。
+图形安装从 Invoke-SgSelectedInstall 进入，命令行入口为 shared\install.ps1。备份、注册回读和失败恢复位于 shared\install_safety.ps1。pkg_stage_11、pkg_stage_16 保留各版注册、修复和卸载文件。生成目录和程序输入均不入库。
 
-只核对 R4 源码
+无安装验证
 
-从仓库根目录运行。建议使用 Git 检出以保留 .gitattributes 指定的换行。需要 Windows 系统 tar.exe 和 Python 3.12 或更高版本。将上游 R4 的 11.0.7z、16.11.7z 放到 build_tmp\R4\ 下，或将命令中的路径替换为实际位置。
+以下命令从仓库根目录执行。使用 Windows PowerShell 5.1 x64、Python 3.12 或更高版本及系统 tar.exe。按 .gitattributes 检出文件，避免手工转码。第一条运行临时文件与模拟对象测试，第二条生成全部四份向导。
 
-python -I -B .\源码与构建脚本\verify_r4.py .\build_tmp\R4\11.0.7z .\build_tmp\R4\16.11.7z
+powershell.exe -NoProfile -File .\tests\install_safety.tests.ps1
+python -X utf8 -I -B .\源码与构建脚本\build_variants.py
 
-脚本先核对发布档 SHA-256，再生成两版向导，逐字节对比四个 EXE 中的向导脚本、随包 PowerShell 脚本、云组件清单和两个可加组件版的颜文字页面。不会运行发布包中的 EXE 或 PowerShell。该命令用于比对 R4 基线，后续若主动修改脚本，出现差异属于预期。此检查不覆盖输入法程序、编译后的 EXE 外壳或安装行为。
+将两份原始 R4 发布档放在 build_tmp\R4 下，或替换命令中的文件路径。
+
+python -X utf8 -I -B .\源码与构建脚本\verify_r4.py .\build_tmp\R4\11.0.7z .\build_tmp\R4\16.11.7z
+
+该命令核对发布档 SHA-256、版本、包型、保留的脚本和资源，以及新向导中的维护脚本摘要。需要原始向导逐字节对照时，在还原分支 restore/r4-source 的 2e92412 提交中使用该版本的 verify_r4.py。
+
+准备好下文列出的构建输入后，可以分别只组装，或执行完整对照。
+
+python -X utf8 -I -B .\源码与构建脚本\build_11_packages.py stage
+python -X utf8 -I -B .\源码与构建脚本\build_16_packages.py stage
+python -X utf8 -I -B .\源码与构建脚本\verify_r4.py .\build_tmp\R4\11.0.7z .\build_tmp\R4\16.11.7z --stage
+
+--stage 会在独立临时目录组装四个包，核对所有未改动文件，并调用 tests\check_package.ps1 检查脚本语法、18 种组件组合、修复来源、系统文件摘要和注册顺序。测试只读取已生成的安装包内容，不执行输入法安装或启动原生助手。
 
 完整构建的外部输入
 
-使用 Windows PowerShell 5.1、ps2exe 1.0.18 和 7-Zip ZS。设置 SEVEN_ZIP 指向 7z.exe，SEVEN_R 指向独立版 7zr.exe。仓库不提供完整的官方程序文件。
+使用 Windows PowerShell 5.1、ps2exe 1.0.18 和 7-Zip。设置 SEVEN_ZIP 指向 7z.exe 或 7-Zip Extra 的 x64 版 7za.exe，SEVEN_R 指向独立版 7zr.exe。此次测试使用 7-Zip 26.06，两个环境变量都使用绝对路径。仓库不提供完整的官方程序文件。
 
 - build_tmp\base11\ 放 11.0.0.4909 官方解包树，保留版本目录、$PLUGINSDIR、$SYSDIR 和 SogouExe。
 - build_tmp\dual\sogou_pinyin_guanwang16.11.exe 放 16.11.0.6387 原包，build_tmp\dual\base16\ 放对应解包树。若解包器将 $SYSDIR 命名为 $SYSTEM，请在构建副本中改回 $SYSDIR。保留 $PLUGINSDIR 中明确标注位数的 IME 文件。
-- 16.11 使用 build_tmp\pack\pkg\DictSeed\sgim_gd_em_ext.bin。可加组件版还需要 build_tmp\pack\pkg\CEFRuntime\。联网组件摘要见 cloud_inventory.json。
+- 16.11 使用 build_tmp\pack\pkg\DictSeed\sgim_gd_em_ext.bin。可加组件版还需要 build_tmp\pack\pkg\CEFRuntime\。联网组件摘要见 shared/cloud_inventory.json。
 - 两个可加组件版都需要手写组件。优先使用根目录 Optional.zip 中的 HandInput\1.1.0.3449。没有该 ZIP 时可使用 build_tmp\dual\base16\$Var16\HandInput_1.1.0.3449.scpf。后一种输入取自 16.11 官包，跳过 install.ini 并将 handinput.png 命名为 icon.png。两种输入均校验固定摘要。
-- 两个版本都需要 pkg_stage_11 和 pkg_stage_16。修改任一 uninstall.ps1 后，按工作树中 UTF-8 BOM、CRLF 的实际字节计算 SHA-256，同步更新两份 setup_gui 模板的 Get-SgRemoveScript。
+- 两个版本都需要 pkg_stage_11 和 pkg_stage_16。修改任一 uninstall.ps1 后，按工作树中 UTF-8 BOM、CRLF 的实际字节计算 SHA-256，更新同目录 undo_install.ps1 中的固定摘要。每次调整随包脚本后重新生成及编译向导，避免载荷与外壳使用不同的脚本。
 
 在 PowerShell 中依次运行以下命令，任一步报错时先排查。将 11 换为 16 可构建另一版。
 
-python -B .\源码与构建脚本\build_variants_11.py
+python -X utf8 -I -B .\源码与构建脚本\build_variants_11.py
 powershell.exe -NoProfile -File .\源码与构建脚本\compile_11.ps1
-python -B .\源码与构建脚本\build_11_packages.py --output .\dist
+python -X utf8 -I -B .\源码与构建脚本\build_11_packages.py --output .\dist
 
 仅构建无组件版时，在 build_11_packages.py 或 build_16_packages.py 后加入 lite。不要启用 Python -O。构建结束由 7zr 和系统 tar 双解逐文件核对。16.11 仅在打包副本内改动两份 SogouPY.ime 的菜单指向，原厂签名失效。发布前在隔离系统的 32 位和 64 位窗口分别测试右键全局设置、切换和选词上屏。
 
-无版本后缀的旧向导、pkg_stage 和 patch_menu_native.py 属于历史实现，R4 不调用。
+共用模块位于 shared。旧版工具已移至 archive/legacy，构建不使用归档目录。

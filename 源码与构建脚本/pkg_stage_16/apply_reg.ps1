@@ -1,13 +1,26 @@
 ﻿# apply_reg.ps1 — 搜狗输入法 16.11.0.6387 AI魔改精简版：注册表逐项直写（不导 .reg）
 # 用法：.\apply_reg.ps1 -InstallDir <安装目录>
-# 由 install.ps1 / 安装向导以 ScriptBlock 方式调用（绕过 ExecutionPolicy 对 .ps1 的拦截）。
+# 安装或修复入口负责建立写入记录，并在结束时复核两种架构。
 # GUID 依据：16.11 官方二进制（SogouPY.ime / SGTool.exe）静态扫描确认与 16.11 相同的
 #           TIP {E7EA138E-69F8-11D7-A6EA-00065B844310} / Profile {E7EA138F-69F8-11D7-A6EA-00065B844311}。
-param([string]$InstallDir = 'C:\Program Files (x86)\SogouInput', [switch]$InputOnly)
-$ErrorActionPreference = 'Continue'
+param([string]$InstallDir = 'C:\Program Files (x86)\SogouInput', [switch]$InputOnly, $Transaction=$null)
+$ErrorActionPreference = 'Stop'
+if (!$Transaction -or !(Get-Command Set-SgValue -CommandType Function -ErrorAction SilentlyContinue)) {
+    throw '请通过安装或修复入口写入注册表。'
+}
 $script:keys = 0; $script:vals = 0; $script:fail = @()
-function SetKey([string]$p) { if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force -ErrorAction SilentlyContinue | Out-Null; $script:keys++ } }
-function SetVal([string]$p, [string]$n, [string]$t, $v) { try { Set-ItemProperty -LiteralPath $p -Name $n -Type $t -Value $v -ErrorAction Stop; $script:vals++ } catch { $script:fail += ($p + ' :: ' + $n + ' :: ' + $_.Exception.Message) } }
+function SetKey([string]$p) {
+    if (Test-Path -LiteralPath $p) { return }
+    $parent = $p.Substring(0,$p.LastIndexOf('\'))
+    if (!(Test-Path -LiteralPath $parent)) { SetKey $parent }
+    Add-SgRecord $Transaction @{Kind='Key';Path=$p}
+    New-Item -Path $p -ErrorAction Stop | Out-Null
+    $script:keys++
+}
+function SetVal([string]$p, [string]$n, [string]$t, $v) {
+    Set-SgValue $Transaction $p $n $t $v
+    $script:vals++
+}
 
 # ---- 1. 产品信息键（只写有官方依据的值；16.11 特有的 HSign/Region 等不编造）----
 SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\SogouInput'
@@ -66,9 +79,9 @@ SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E7EA138E-69F8-11D7-
 SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' '(default)' String "$env:SystemRoot\System32\SogouTSF.ime"
 SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' 'ThreadingModel' String 'Apartment'
 if (Test-Path "$env:SystemRoot\SysWOW64\SogouTSF.ime") {
-    SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32'
-    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' '(default)' String "$env:SystemRoot\SysWOW64\SogouTSF.ime"
-    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Classes\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' 'ThreadingModel' String 'Apartment'
+    SetKey 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\WOW6432Node\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32'
+    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\WOW6432Node\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' '(default)' String "$env:SystemRoot\SysWOW64\SogouTSF.ime"
+    SetVal 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\WOW6432Node\CLSID\{E7EA138E-69F8-11D7-A6EA-00065B844310}\InProcServer32' 'ThreadingModel' String 'Apartment'
 }
 
 if (-not $InputOnly) {
@@ -78,14 +91,18 @@ SetKey $un
 SetVal $un 'DisplayIcon' String ('"' + $InstallDir + '\16.11.0.6387\SGTool.exe"')
 SetVal $un 'DisplayName' String '搜狗输入法16.11_AI魔改精简版'
 SetVal $un 'DisplayVersion' String '16.11'
-SetVal $un 'UninstallString' String ('powershell.exe -ExecutionPolicy Bypass -File "' + $InstallDir + '\uninstall.ps1"')
+SetVal $un 'UninstallString' String ('"'+$env:SystemRoot+'\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "' + $InstallDir + '\uninstall.ps1"')
 SetVal $un 'InstallLocation' String $InstallDir
 SetVal $un 'VersionMajor' String '16.11.0.6387'
 SetVal $un 'VersionMinor' String '0'
 SetVal $un 'Publisher' String 'AI Modded Build (unofficial, not affiliated with Sogou)'
 
 }
-# Shared by setup and InputOnly repair. Keep Windows UserChoice untouched.
+# 仅完整安装时处理文件关联，保留 Windows UserChoice。
+if($InputOnly){
+    Write-Output ('keys=' + $script:keys + ' vals=' + $script:vals + ' fail=0')
+    return
+}
 function Register-SgFormats([string]$Tool){
     $machine='Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes'
     $user='Registry::HKEY_CURRENT_USER\Software\Classes'
