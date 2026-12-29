@@ -1,6 +1,6 @@
 # R4 仓库协作指南
 
-本文件给协助维护仓库的人和 AI 编码工具使用。[本轮审查记录](docs/R4-REVIEW.md)列出了 Codex 改动的范围、验证结果和仍需实机确认的事项。
+本文件给协助维护仓库的人和 AI 编码工具使用。先读[当前交接文档](docs/HANDOFF.md)，再按需对照[早期 R4 审查记录](docs/R4-REVIEW.md)。
 
 ## 动手前
 
@@ -13,6 +13,7 @@
 | 任务 | 源文件或入口 |
 | --- | --- |
 | 窗口、布局、安装说明、插画与控件 | [界面模块](源码与构建脚本/ui/) 中的 installer.ps1、Window.cs、Winter.cs 和 Controls.cs |
+| 按钮禁用原因、维护提示与待卸载状态 | [操作入口](源码与构建脚本/ui/entry_actions.ps1) 和 [状态测试](tests/preview_ui.ps1) |
 | 日志筛选、导出和 Issue 摘要 | [日志窗口](源码与构建脚本/ui/LogWindow.cs)、[分享副本](源码与构建脚本/ui/LogReport.cs) 和 [界面测试](tests/preview_ui.ps1) |
 | 向导事件、迁移、安装步骤 | `源码与构建脚本/setup_gui.ps1` 中的 `Invoke-SgSelectedInstall` 等函数 |
 | 版本、主题、资源、内嵌脚本摘要 | `源码与构建脚本/build_variants.py`，原有两个生成命令仍可使用 |
@@ -31,6 +32,12 @@
 卸载入口由 build_core.py 组装。两个 pkg_stage 目录里的 uninstall.ps1 是模板。修改共同流程请编辑 shared/uninstall_host.ps1。修改文件范围时核对 native/src/removal/catalog.json 和实际发布档。系统路径只能由 Rust 从 Windows 获取。项目中用于模拟 Windows 根目录的函数不得暴露为通信参数。
 
 公共逻辑只维护一份。优先在共用模块修复，再核对两个版本的调用点。独立卸载器需要脱离解包目录运行，修改一版时检查另一版是否也受影响。生成文件放进 `build_tmp/`，成品放进 `dist/`。不要直接编辑生成的向导或把历史工具重新放回安装包。
+
+## 命名与注释
+
+- 控件名体现用途和类型，如 $installPathBox 和 $browseFolderButton。窗口、目录、已装程序和检测结果各用独立名称。仅在短循环或坐标计算中使用单字母。
+- 共用检测结果驱动界面，执行前重新核对。不要通过按钮文字判断能否卸载。注释重点说明为什么要保留某个文件、拒绝某个状态或兼容旧记录。
+- 新增第三方材料时先核对许可和来源，更新 [NOTICE.md](NOTICE.md)。不要用本仓库的许可代替第三方授权。
 
 ## 变更时要守住的行为
 

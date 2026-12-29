@@ -1,3 +1,5 @@
 *.rs text eol=lf
 Cargo.toml text eol=lf
 Cargo.lock text eol=lf
+# Rust embeds this catalog via include_str!.
+src/removal/catalog.json text eol=lf
