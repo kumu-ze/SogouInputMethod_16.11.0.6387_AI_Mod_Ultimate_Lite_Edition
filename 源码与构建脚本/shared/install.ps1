@@ -25,7 +25,6 @@ function Get-SgRelative([string]$BasePath,[string]$FilePath) {
 }
 $Root = Get-SgExpanded (Split-Path -Parent $MyInvocation.MyCommand.Path)
 
-$script:SgCoreExe = Join-Path $Root 'sg-r4-core.exe'
 $versions = @('11.0.0.4909','16.11.0.6387' | Where-Object {
     [IO.File]::Exists((Join-Path $Root "ProgramFiles\$_\SGTool.exe"))
 })
@@ -252,7 +251,6 @@ try {
     if($tx -and !(Get-Process ctfmon -ErrorAction SilentlyContinue | Where-Object SessionId -eq ([Diagnostics.Process]::GetCurrentProcess().SessionId))){
         Start-Process "$env:SystemRoot\System32\ctfmon.exe" -WindowStyle Hidden -ErrorAction SilentlyContinue
     }
-    Stop-SgCore
     $gate.Dispose()
 }
 Write-Host '[8/8] 安装完成。请在目标应用中试打，必要时保存工作并重启。' -ForegroundColor Green

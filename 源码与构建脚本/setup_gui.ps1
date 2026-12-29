@@ -27,7 +27,7 @@ function Enter-SgSetup {
 function Show-SgExistingSetup {
     try{
         $self=[Diagnostics.Process]::GetCurrentProcess()
-        $first=Get-Process | Where-Object {$_.Id -ne $self.Id -and $_.SessionId -eq $self.SessionId -and $_.MainWindowTitle -match '^搜狗拼音 (11\.0|16\.11)(?: AI魔改版\s+·\s+2026 圣诞版)?\s+·\s+安装与维护(?:\s+·\s+R[234])?(?:\s+·\s+Rust 0\.3)?$'} | Select-Object -First 1
+        $first=Get-Process | Where-Object {$_.Id -ne $self.Id -and $_.SessionId -eq $self.SessionId -and $_.MainWindowTitle -match '^搜狗拼音 (11\.0|16\.11) AI魔改版\s+·\s+2026 圣诞版\s+·\s+安装与维护(?: · R[234])?$'} | Select-Object -First 1
         if($first){[void](New-Object -ComObject WScript.Shell).AppActivate($first.Id)}
     }catch{}
 }
@@ -51,7 +51,9 @@ $isV11 = $VER -eq '11.0.0.4909'
 $script:SgScriptHashes = __SCRIPT_HASHES__
 $CN_TITLE = '搜狗输入法__LABEL___AI魔改精简版'
 
-# 先从系统登记、进程和常用目录获取初始位置。注销后的自定义路径在 Get-SgInstallState 中核对。
+# ---- 默认安装目录：优先沿用系统里已装搜狗的位置，而不是死板地永远 C 盘 ----
+# 探测顺序：本魔改版上次安装记录 → 官方版卸载记录/安装记录 → 正在运行的搜狗进程路径
+#          → 组件框架记录 → 常见目录。全部落空才用 C 盘默认值。
 # INSERT_INSTALL_SAFETY
 
 function Find-ExistingSogouDir {
@@ -94,7 +96,7 @@ function Find-ExistingSogouDir {
         $cv = (Get-ItemProperty 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\SogouComponents' -ErrorAction Stop).'(default)'
         if ($cv -is [string] -and $cv -match '^(.*?)\\Components\\?$') { $cands.Add($Matches[1]) }
     } catch { }
-    foreach ($base in ${env:ProgramFiles(x86)},$env:ProgramFiles) { $cands.Add((Join-Path $base 'SogouInput')) }
+    foreach ($d in 'C:\Program Files (x86)\SogouInput', 'C:\Program Files\SogouInput') { $cands.Add($d) }
     foreach ($c in $cands) {
         if (-not $c) { continue }
         $leaf = Split-Path $c -Leaf
@@ -103,7 +105,7 @@ function Find-ExistingSogouDir {
         if ((Test-Path $c) -and (Get-ChildItem $c -Directory -ErrorAction SilentlyContinue |
                 Where-Object { $_.Name -like '11.*' -or $_.Name -like '16.*' })) { return $c }
     }
-    return Join-Path ${env:ProgramFiles(x86)} 'SogouInput'
+    return 'C:\Program Files (x86)\SogouInput'
 }
 $DefDest = Find-ExistingSogouDir
 
@@ -117,21 +119,18 @@ $procs = 'SGTool','SGMyInput','SogouCloud','userNetSchedule','SogouImeBroker','S
          'SGSmartAssistant','SGWebRender','screencapture','SogouToolkits'
 # 防火墙不用固定名单：安装时扫描安装目录 + 系统 IME 目录，把每一个 exe 都封出站
 
-# INSERT_EMBEDDED_CORE
-
-# 图形安装器只信任自身携带的核心，不回退到下载目录里的同名文件。
-$exePath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-$script:SgSessionWorker = $null
-$script:SgCoreExe = $null
-try {
-    $script:SgCoreImage = Read-SgEmbeddedWorker $exePath
-} catch {
-    if (!$env:SOGOUAI_UNPACK) {
-        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, $CN_TITLE, 'OK', 'Error')
-    }
-    exit 2
+# ---- locate payload: embedded (7z appended to this exe) or folder next to this exe ----
+$exePath = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+$Embedded = $false
+$fs = [IO.File]::OpenRead($exePath)
+if ($fs.Length -gt 16) {
+    [void]$fs.Seek(-16, [IO.SeekOrigin]::End)
+    $tr = New-Object byte[] 16; [void]$fs.Read($tr, 0, 16)
+    $mk = [Text.Encoding]::ASCII.GetString($tr, 8, 8)
+    if ($mk -eq 'SGPKGAX1' -or $mk -eq 'SGPKGAI1') { $Embedded = $true }
 }
-
+$fs.Close()
+# 载荷布局：[exe][payload.7z][int64 len][8B 'SGPKGAI1'][7zr.exe][int64 len][8B 'SGPKGAX1']
 function Read-Blob([IO.FileStream]$fs, [long]$offset, [long]$length, [string]$outFile) {
     if($offset -lt 0 -or $length -le 0 -or $offset -gt $fs.Length -or $length -gt ($fs.Length-$offset)){
         throw '安装包数据范围不正确。'
@@ -162,11 +161,22 @@ function Extract-Payload([string]$target,[bool]$SkipCef=$false) {
     $sevenR=$null
     $fs=[IO.File]::OpenRead($exePath)
     try{
-        $layout = Get-SgPackageLayout $fs
-        Read-Blob $fs $layout.Payload.Offset $layout.Payload.Length $arcTmp
-        if (![IO.File]::Exists($tar)) {
-            $sevenR = Join-Path $target '7zr.exe'
-            Read-Blob $fs $layout.Extractor.Offset $layout.Extractor.Length $sevenR
+        $end=$fs.Length
+        foreach($expected in 'SGPKGAX1','SGPKGAI1'){
+            if($end -le 16){throw '安装包尾部不完整。'}
+            [void]$fs.Seek($end-16,[IO.SeekOrigin]::Begin)
+            $tr=New-Object byte[] 16
+            if($fs.Read($tr,0,16) -ne 16){throw '安装包尾部读取失败。'}
+            $tag=[Text.Encoding]::ASCII.GetString($tr,8,8)
+            if($expected -eq 'SGPKGAX1' -and $tag -eq 'SGPKGAI1'){continue}
+            $length=[BitConverter]::ToInt64($tr,0)
+            if($tag -ne $expected -or $length -le 0 -or $length -ge ($end-16)){throw '安装包标记或数据长度异常。'}
+            $end=$end-16-$length
+            if($expected -eq 'SGPKGAI1'){Read-Blob $fs $end $length $arcTmp}
+            elseif(![IO.File]::Exists($tar)){
+                $sevenR=Join-Path $target '7zr.exe'
+                Read-Blob $fs $end $length $sevenR
+            }
         }
     }finally{$fs.Dispose()}
     $omit=@()
@@ -183,15 +193,21 @@ function Extract-Payload([string]$target,[bool]$SkipCef=$false) {
     if(![IO.Directory]::Exists($pkg)){throw '未找到安装包的 pkg 目录。'}
     return $pkg
 }
-# 仅解包模式提供可独立使用的命令行目录，不启动安装或写入系统状态。
 if ($env:SOGOUAI_UNPACK) {
-    try {
-        $pkg = Extract-Payload $env:SOGOUAI_UNPACK
-        [void](Write-SgWorker $pkg)
-        exit 0
-    } catch { exit 3 }
+    if (-not $Embedded) { exit 2 }
+    [void](Extract-Payload $env:SOGOUAI_UNPACK)
+    exit 0
 }
 $Root = $null
+if (-not $Embedded) {
+    $Root = Split-Path -Parent $exePath
+    if (-not (Test-Path (Join-Path $Root ('ProgramFiles\' + $VER)))) {
+            [System.Windows.Forms.MessageBox]::Show(
+                "未在本程序旁边找到安装文件（ProgramFiles 文件夹）。`n`n请把本程序放在解压后的安装包目录里再运行。",
+                $CN_TITLE, 'OK', 'Error') | Out-Null
+            exit 1
+    }
+}
 
 # ---- 安装目录解析（界面预览与实际安装共用同一套规则）----
 function Resolve-DestPath([string]$raw) {
@@ -225,28 +241,171 @@ function Resolve-DestPath([string]$raw) {
 }
 
 # ---- build form ----
-# INSERT_SETUP_UI
-$browseFolderButton.Add_Click({
-    $picker = [Windows.Forms.FolderBrowserDialog]::new()
-    try {
-        $picker.SelectedPath = $installPathBox.Text
-        if ($picker.ShowDialog($mainWindow) -eq 'OK') {
-            $installPathBox.Text = $picker.SelectedPath
-        }
-    } finally {
-        $picker.Dispose()
+$f=New-Object Windows.Forms.Form
+$f.Text='搜狗拼音 __LABEL__ AI魔改版  ·  2026 圣诞版  ·  安装与维护 · R4'
+$f.Font=[Drawing.Font]::new('Microsoft YaHei UI',9)
+$f.StartPosition='CenterScreen'
+$f.FormBorderStyle='FixedSingle'
+$f.MaximizeBox=$false
+$f.AutoScaleMode='None'
+$f.AutoScroll=$true
+$f.BackColor=[Drawing.ColorTranslator]::FromHtml('#__BACKGROUND__')
+$f.ClientSize=[Drawing.Size]::new(740,782)
+$f.MinimumSize=[Drawing.Size]::new(600,480)
+$f.Height=[math]::Min($f.Height,[Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Height-4)
+try {$f.Icon=[Drawing.Icon]::ExtractAssociatedIcon($exePath)} catch {}
+# 圣诞小图标（按钮左侧角标，白描边，深浅底都看得清）
+$xmasMotif=@{'开始安装'='gift';'重新安装'='gift';'卸载'='candy';'一键修复'='tree';'恢复中断'='hat';'重启电脑'='star';'安装说明'='ribbon';'更改目录'='ribbon';'重新检测'='flake';'输入法设置'='bell';'登录云同步'='ball';'皮肤官网'='holly';'打开手写'='man';'导入 .ssf'='holly';'本地皮肤目录'='flake';'断网并清理'='flake';'恢复联网'='star';'查看日志'='ball'}
+$script:xmasIcons=@{}
+foreach($kv in (__ICONS__).GetEnumerator()){
+    try{$script:xmasIcons[$kv.Key]=[Drawing.Image]::FromStream([IO.MemoryStream]::new([Convert]::FromBase64String($kv.Value)))}catch{}
+}
+function Ink($hex){return [Drawing.ColorTranslator]::FromHtml('#'+$hex)}
+function Part($parent,$kind,$x,$y,$w,$h,$title='',$sz=9,$color='193246',$bold=$false){
+    $c=New-Object ('Windows.Forms.'+$kind)
+    $c.SetBounds($x,$y,$w,$h)
+    $c.ForeColor=Ink $color
+    $sty=if($bold){[Drawing.FontStyle]::Bold}else{[Drawing.FontStyle]::Regular}
+    $c.Font=[Drawing.Font]::new('Microsoft YaHei UI',[single]([math]::Max([double]$sz,9.4)*1.3333),$sty,[Drawing.GraphicsUnit]::Pixel)
+    $c.Text=$title
+    if ($kind -eq 'Label') { $c.TextAlign='MiddleLeft'; $c.BackColor=[Drawing.Color]::Transparent; $c.UseMnemonic=$false }
+    if ($kind -eq 'Panel') { $c.BackColor=[Drawing.Color]::White }
+    $parent.Controls.Add($c)
+    return $c
+}
+function ActionButton($parent,$x,$y,$w,$h,$text,$style='plain'){
+    $b=Part $parent Button $x $y $w $h $text 9.5 '264860' $true
+    $b.FlatStyle='Flat';$b.FlatAppearance.BorderSize=0
+    $b.Cursor=[Windows.Forms.Cursors]::Hand
+    $b.BackColor=Ink 'E9EFF6';$b.ForeColor=Ink '203958'
+    $b.FlatAppearance.MouseOverBackColor=Ink 'D7E4F2'
+    if($style -in 'primary','danger','verified','log'){
+        $tone=switch($style){'danger'{'B3142C'}'verified'{'0B6B46'}'log'{'2A3854'}default{'9E2233'}}
+        $b.BackColor=Ink $tone;$b.ForeColor=[Drawing.Color]::White
+        $b.FlatAppearance.MouseOverBackColor=[Windows.Forms.ControlPaint]::Dark($b.BackColor,0.13)
+    }elseif($style -eq 'green'){$b.BackColor=Ink 'DCF2E4';$b.ForeColor=Ink '0A5C36'}
+    $b.UseVisualStyleBackColor=$false
+    $path=New-Object Drawing.Drawing2D.GraphicsPath
+    $path.AddArc(0,0,14,14,180,90);$path.AddArc(($w-14),0,14,14,270,90)
+    $path.AddArc(($w-14),($h-14),14,14,0,90);$path.AddArc(0,($h-14),14,14,90,90)
+    $path.CloseFigure();$b.Region=[Drawing.Region]::new($path);$path.Dispose()
+    $motif=$xmasMotif[$text]
+    if($motif -and $script:xmasIcons.ContainsKey($motif)){
+        $b.Tag=$motif
+        $b.Add_Paint({
+            param($sender,$e)
+            $img=$script:xmasIcons[$sender.Tag]
+            if($img){
+                $sz=[int][Math]::Max(12,[Math]::Min(16,$sender.Height*0.44))
+                $e.Graphics.InterpolationMode=[Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $e.Graphics.DrawImage($img,5,[int](($sender.Height-$sz)/2),$sz,$sz)
+            }
+        })
     }
+    return $b
+}
+function InputLine($parent,$x,$y,$w,$h,$sz){
+    $frame=Part $parent Panel $x $y $w $h
+    $frame.BackColor=Ink 'D3DFE6'
+    $inner=Part $frame Panel 1 1 ($w-2) ($h-2)
+    $tb=Part $inner TextBox 12 8 ($w-26) ($h-14) '' $sz
+    $tb.BorderStyle='None'
+    $tb.Add_Enter({$this.Parent.Parent.BackColor=Ink '__FOCUS__'})
+    $tb.Add_Leave({$this.Parent.Parent.BackColor=Ink 'D3DFE6'})
+    return $tb
+}
+$artWidth=__WIDTH__
+$accent='__COLOR__'
+$creditText='__CREDIT__'
+$creditURL='__URL__'
+$screen=[Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+$artWidth=[Math]::Max(236,[Math]::Min([int]$artWidth,($screen.Width-774)))
+$left=$artWidth+14
+$f.ClientSize=[Drawing.Size]::new(($artWidth+728),776)
+$f.Height=[math]::Min($f.Height,($screen.Height-6))
+$f.Width=[math]::Min(($f.Width+$(if($f.ClientSize.Height -lt 776){20}else{0})),($screen.Width-6))
+$f.AutoScrollMinSize=[Drawing.Size]::new(($artWidth+728),776)
+$f.BackColor=Ink 'EFF3F7'
+$edition=if($IsFull){'可加组件版'}else{'无组件版'}
+$banner=Part $f Panel $left 8 700 56
+$bannerStream=[IO.MemoryStream]::new([Convert]::FromBase64String('__BANNER__'))
+$banner.BackgroundImage=[Drawing.Bitmap]::new($bannerStream)
+$banner.BackgroundImageLayout='Zoom'
+$banner.BackColor=Ink 'FDF9F5'
+$banner.AccessibleName='Merry Christmas 2026 · 搜狗输入法圣诞限定界面'
+$art=Part $f Panel 0 0 $artWidth 776
+$artStream=[IO.MemoryStream]::new([Convert]::FromBase64String('__ART__'))
+$art.BackgroundImage=[Drawing.Bitmap]::new($artStream)
+$art.BackgroundImageLayout='Zoom'
+$art.BackColor=Ink $accent
+$art.AccessibleName="搜狗拼音 $VER AI魔改版 $edition  祝大家2026圣诞快乐🎄"
+$credit=Part $art LinkLabel 20 718 ($artWidth-36) 42 ("背景图出处  ·  "+$creditText+"  ↗") 9
+$credit.BackColor=[Drawing.Color]::Transparent
+$credit.LinkColor=[Drawing.Color]::White
+$credit.TextAlign='MiddleLeft';$credit.LinkBehavior='HoverUnderline'
+$credit.Add_LinkClicked({try{Start-Process -FilePath $creditURL -ErrorAction Stop}catch{$status.Text=$_.Exception.Message}})
+$top=Part $f Panel $left 68 700 154
+[void](Part $top Label 18 7 216 31 '01   安装位置与组件' 11 '163649' $true)
+$state=Part $top Label 236 8 195 30 '' 9.5 $accent $true
+$state.TextAlign='MiddleRight'
+
+$btnPlan=ActionButton $top 569 7 113 30 '安装说明' quiet
+$tbDest=InputLine $top 18 46 541 36 10
+$tbDest.Text=$DefDest
+$btnBr=ActionButton $top 574 46 108 36 '更改目录'
+$btnBr.Add_Click({
+    $d=New-Object Windows.Forms.FolderBrowserDialog
+    $d.SelectedPath=$tbDest.Text
+    if ($d.ShowDialog($f) -eq 'OK') { $tbDest.Text=$d.SelectedPath }
+    $d.Dispose()
 })
+$chkCloud=$null;$chkOpt=$null;$chkHand=$null
+if($IsFull){
+    $chkCloud=Part $top CheckBox 19 94 112 26 '云同步' 9.5
+    $chkCloud.Checked=$isV11
+    $chkHand=Part $top CheckBox 145 94 126 26 '手写输入' 9.5
+    $chkOpt=Part $top CheckBox 278 94 164 26 '颜文字与富输入' 9.5
+    $cloudHint=if($isV11){'含词库同步。4 个程序按系统策略联网，云候选可能上传输入。'}else{'5 个程序可按系统策略联网。同步未确认，云候选可能上传输入。'}
+    $defaultHint=if($isV11){$cloudHint}else{'默认限制联网。勾选云同步后，5 个程序按系统策略联网。'}
+    $optionHint=Part $top Label 18 119 421 23 $defaultHint 8.5 '526C7D'
+    $chkCloud.Add_CheckedChanged({
+        $optionHint.Text=if($chkCloud.Checked){$cloudHint}else{'限制已知搜狗程序联网。手写和颜文字可单独使用。'}
+    })
+}else{
+    [void](Part $top Label 18 95 418 25 '本地拼音与默认皮肤' 10 '26485C' $true)
+    [void](Part $top Label 18 119 421 22 '不安装云同步、手写和颜文字扩展。' 8.5 '526C7D')
+}
+$btnGo=ActionButton $top 449 90 131 33 '开始安装' primary
+$btnRemove=ActionButton $top 596 90 86 33 '卸载' danger
+$chkPurge=Part $top CheckBox 449 124 235 26 '删除个人本地词库等所有数据' 9.5 'A4172F'
+$chkPurge.Checked=$false
+$chkPurge.Enabled=$false
+$chkPurge.Cursor=[Windows.Forms.Cursors]::Hand
+$tools=Part $f Panel $left 348 700 81
+$btnOpenCloud=$null
+if ($IsFull) {
+    $btnOpenSet=ActionButton $tools 18 12 148 36 '输入法设置'
+    $btnOpenCloud=ActionButton $tools 190 12 148 36 '登录云同步'
+    $btnSkins=ActionButton $tools 362 12 148 36 '皮肤官网'
+    $btnHand=ActionButton $tools 534 12 148 36 '打开手写'
+}else{
+    $btnOpenSet=ActionButton $tools 18 12 320 36 '输入法设置'
+    $btnSkins=ActionButton $tools 362 12 320 36 '导入 .ssf'
+    $btnHand=$null
+}
+$trial=Part $f Panel $left 438 700 134
+[void](Part $trial Label 18 10 120 31 '03   试试打字' 11 '163649' $true)
+$btnDict=ActionButton $trial 354 9 150 31 '导入词库' quiet
 function Start-SgDictionary($entry,[string]$path){
     if(!$entry -or ![IO.File]::Exists($entry.tool)){throw '未找到搜狗工具，请先安装或修复。'}
     if(![IO.File]::Exists($path) -or !([IO.FileInfo]$path).Length){throw '请选择非空词库文件。'}
     $ext=[IO.Path]::GetExtension($path).ToLowerInvariant()
     if($ext -eq '.bin'){
-        if([Windows.Forms.MessageBox]::Show($mainWindow,'将搜狗 BIN 备份合并到当前个人词库，是否继续？','合并词库','YesNo','Question') -ne 'Yes'){return}
+        if([Windows.Forms.MessageBox]::Show($f,'将搜狗 BIN 备份合并到当前个人词库，是否继续？','合并词库','YesNo','Question') -ne 'Yes'){return}
         Start-SgEntry $entry $entry.tool ('--appid=userdict --import "'+$path+'"')
     }else{
         if($ext -in '.txt','.dic'){
-            if([Windows.Forms.MessageBox]::Show($mainWindow,'搜狗会将 TXT 或 Google DIC 转为细胞词库，原文件不变。词频与排序可能变化。若要合并个人词库，请取消并选择搜狗 BIN。继续转换吗？','转换为细胞词库','YesNo','Question','Button2') -ne 'Yes'){return}
+            if([Windows.Forms.MessageBox]::Show($f,'搜狗会将 TXT 或 Google DIC 转为细胞词库，原文件不变。词频与排序可能变化。若要合并个人词库，请取消并选择搜狗 BIN。继续转换吗？','转换为细胞词库','YesNo','Question','Button2') -ne 'Yes'){return}
             $ll=Join-Path $env:USERPROFILE 'AppData\LocalLow'
             $dirs=@((Join-Path $ll 'SogouPY'))
             $dirs+=@(Get-ChildItem -LiteralPath (Join-Path $ll 'SogouPY.users') -Directory -ErrorAction SilentlyContinue | Where-Object {!($_.Attributes -band [IO.FileAttributes]::ReparsePoint)} | ForEach-Object FullName)
@@ -257,18 +416,18 @@ function Start-SgDictionary($entry,[string]$path){
             $arg='--appid=scdmaker -usr "'+$path+'" -s'
             if($ext -eq '.dic'){$arg+=' -g'}
             $p=Start-SgEntry $entry $entry.tool $arg -PassThru
-            $toolsHint.Text='正在转换词库，请稍候…'
+            $status.Text='正在转换词库，请稍候…'
             $btnDict.Enabled=$false
             try{
-                while(!$p.WaitForExit(80)){[Windows.Forms.Application]::DoEvents();if($mainWindow.IsDisposed){return}}
+                while(!$p.WaitForExit(80)){[Windows.Forms.Application]::DoEvents();if($f.IsDisposed){return}}
                 $new=@($targets|Where-Object {[IO.File]::Exists($_) -and [IO.File]::GetLastWriteTimeUtc($_) -ne $old[$_] -and ([IO.FileInfo]$_).Length -gt 9768})
                 if($p.ExitCode -ne 0 -or $new.Count -ne 1){throw '没有得到有效的新词库。请检查 TXT 词条格式或 Google DIC 文件，也可从属性设置的词库页导入。'}
                 $path=$new[0]
-            }finally{$p.Dispose();if(!$mainWindow.IsDisposed){$btnDict.Enabled=$true}}
+            }finally{$p.Dispose();if(!$f.IsDisposed){$btnDict.Enabled=$true}}
         }elseif($ext -ne '.scel'){throw '仅支持 SCEL、TXT、Google DIC 和搜狗 BIN。'}
         Start-SgEntry $entry $entry.tool ('--appid=scdreg -add "'+$path+'"')
     }
-    $toolsHint.Text='已请求导入，请以搜狗提示为准。重复词库可选「否」保留。'
+    $status.Text='已请求导入，请以搜狗提示为准。重复词库可选「否」保留。'
 }
 $btnDict.Add_Click({
     if($script:busy){return}
@@ -277,116 +436,209 @@ $btnDict.Add_Click({
         $picker.Title='导入搜狗词库'
         $picker.Filter='支持的词库 (*.scel;*.txt;*.dic;*.bin)|*.scel;*.txt;*.dic;*.bin|细胞词库 (*.scel)|*.scel|文本转细胞词库 (*.txt)|*.txt|Google 转细胞词库 (*.dic)|*.dic|合并个人词库 (*.bin)|*.bin'
         $picker.RestoreDirectory=$true
-        if($picker.ShowDialog($mainWindow) -ne 'OK'){return}
+        if($picker.ShowDialog($f) -ne 'OK'){return}
         Start-SgDictionary (Get-EntryPaths -Refresh) $picker.FileName
-    }catch{[void][Windows.Forms.MessageBox]::Show($mainWindow,$_.Exception.Message,'导入词库','OK','Warning')}
+    }catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'导入词库','OK','Warning')}
     finally{$picker.Dispose()}
 })
+$localSkin=ActionButton $trial 524 9 158 31 '本地皮肤目录' quiet
 $localSkin.Add_Click({
     try{
         $dir=Get-SgSkinLocation $env:USERPROFILE
         if(![IO.Directory]::Exists($dir)){throw '还没有本地皮肤目录，请先安装一款 .ssf 皮肤后重试。'}
         Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList ('"'+$dir+'"') -ErrorAction Stop
-        $toolsHint.Text=if((Split-Path $dir -Leaf) -eq 'AllSkin'){'已打开本地皮肤目录。'}else{'检测到多个目录，请进入对应账号的 AllSkin。'}
-    }catch{[void][Windows.Forms.MessageBox]::Show($mainWindow,$_.Exception.Message,'本地皮肤目录','OK','Warning')}
+        $status.Text=if((Split-Path $dir -Leaf) -eq 'AllSkin'){'已打开本地皮肤目录。'}else{'检测到多个目录，请进入对应账号的 AllSkin。'}
+    }catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'本地皮肤目录','OK','Warning')}
 })
+$testBox=InputLine $trial 18 45 664 39 15
+$testBox.Name='TypingTest'
+$testBox.ImeMode='On'
+$testHint=Part $trial Label 18 85 337 47 '在框中输入 nihao，按空格选「你好」。只能输入英文时，先关闭大写锁定。' 9 '4B6779'
+$editorNote=Part $trial Label 358 84 324 19 '有兴趣做皮肤的朋友可以试试我改的皮肤编辑器' 9.4 '584D77'
+$editorNote.TextAlign='MiddleRight'
+$editorLink=ActionButton $trial 444 104 238 26 '搜狗输入法皮肤编辑器现代UI版' quiet
+$editorLink.BackColor=Ink 'EEE9FF'
+$editorLink.ForeColor=Ink '55379A'
+$editorLink.FlatAppearance.MouseOverBackColor=Ink 'DED5FF'
 $editorLink.Add_Click({
     try{Start-Process -FilePath 'https://github.com/splanternQAQ/SogouImeSkinEditorModernUIVersion' -ErrorAction Stop}
-    catch{[void][Windows.Forms.MessageBox]::Show($mainWindow,$_.Exception.Message,'打开皮肤编辑器仓库','OK','Warning')}
+    catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'打开皮肤编辑器仓库','OK','Warning')}
 })
 $testBox.Add_TextChanged({
     if($testBox.Text -match '[\u3400-\u9fff]'){$testHint.Text='本框已有中文。关闭安装器后，请在记事本用 Win + 空格切走再切回，复测候选。'; $testHint.ForeColor=Ink '007162'}
     elseif($testBox.Text.Length){$testHint.Text='若直接出现字母，请关闭 Caps Lock，按 Win + 空格选搜狗，再轻按 Shift。';$testHint.ForeColor=Ink '875306'}
     else{$testHint.Text='输入 nihao，按空格选「你好」。安装器不会将试打内容写入日志。';$testHint.ForeColor=Ink '4B6779'}
 })
+$foot=Part $f Panel $left 578 700 146
+[void](Part $foot Label 18 11 156 36 '04   联网与修复' 11 '163649' $true)
+$btnNetwork=$null
+if($IsFull){$btnNetwork=ActionButton $foot 372 11 164 36 '恢复联网' quiet}
+$btnLog=ActionButton $foot 560 11 122 36 '查看日志' log
+$status=Part $foot Label 18 49 668 41 '打字没反应、缺少输入法或候选栏不显示时，可先修复，再回到上方试打。' 9 '4B6779'
+$status.AutoEllipsis=$true
+$btnUndo=ActionButton $foot 18 94 114 38 '恢复中断' quiet
+$chkAsk=Part $foot CheckBox 148 96 181 33 '逐步确认安装' 9 '506C7D'
+$btnRepair=ActionButton $foot 358 94 150 38 '一键修复' primary
+$btnReboot=ActionButton $foot 532 94 150 38 '重启电脑'
 $btnReboot.Add_Click({
-    if([Windows.Forms.MessageBox]::Show($mainWindow,'请先保存工作。确定要在 30 秒后重启电脑吗？可用 shutdown /a 取消。','重启电脑','YesNo','Warning','Button2') -eq 'Yes'){
+    if([Windows.Forms.MessageBox]::Show($f,'请先保存工作。确定要在 30 秒后重启电脑吗？可用 shutdown /a 取消。','重启电脑','YesNo','Warning','Button2') -eq 'Yes'){
         & "$env:SystemRoot\System32\shutdown.exe" /r /t 30
     }
 })
+$tipEntry=New-Object Windows.Forms.ToolTip
 $log=New-Object Windows.Forms.TextBox
+$txPlan=New-Object Windows.Forms.TextBox
 $log.MaxLength=0
-$log.Multiline=$true
-# 读取日志与显示分开。仅在用户点「查看日志」时读上次记录。
-$btnLog.Add_Click({
-    $content = $log.Text
-    $source = '本次运行'
-    if (!$content) {
-        $path = Join-Path $env:ProgramData 'SGAIInstall\install___MAJOR__.log'
-        $source = '历史日志 · 最近 120 行'
-        if (Test-Path -LiteralPath $path) {
-            try {
-                $content = (Get-Content -LiteralPath $path -Encoding UTF8 -Tail 120 -ErrorAction Stop) -join [Environment]::NewLine
-            } catch {
-                $content = '错误  读取历史日志失败。' + $_.Exception.Message
-                $source = '历史日志'
-            }
-        } else { $source = '本次运行' }
+$log.Multiline=$true;$txPlan.Multiline=$true
+function Show-Details([string]$title,[string]$content) {
+    $dlg=[Windows.Forms.Form]::new()
+    $dlg.Text=$title;$dlg.StartPosition='CenterParent';$dlg.ClientSize=[Drawing.Size]::new(648,421)
+    $dlg.Font=$f.Font;$dlg.Padding=[Windows.Forms.Padding]::new(16);$dlg.BackColor=[Drawing.Color]::White
+    $dlg.Icon=$f.Icon
+    $dlg.MinimumSize=[Drawing.Size]::new(380,280)
+    $txt=Part $dlg TextBox 0 0 648 421
+    $txt.Dock='Fill';$txt.Multiline=$true;$txt.ReadOnly=$true;$txt.ScrollBars='Vertical';$txt.BackColor=[Drawing.Color]::White
+    $txt.BorderStyle='None';$txt.Font=[Drawing.Font]::new('Microsoft YaHei UI',10);$txt.Text=$content;$txt.Select(0,0)
+    [void]$dlg.ShowDialog($f);$dlg.Dispose()
+}
+function Show-SgGuide {
+    $original=Get-PlanText ''
+    $lines=$original -split '\r?\n'
+    $guide=[Windows.Forms.Form]::new()
+    $guide.Text='安装说明'
+    $guide.Icon=$f.Icon
+    $guide.StartPosition='CenterParent'
+    $guide.FormBorderStyle='FixedDialog'
+    $guide.ControlBox=$false
+    $guide.ShowInTaskbar=$false
+    $guide.AutoScaleMode='None'
+    $guide.BackColor=Ink 'F2F5FA'
+    $screen=[Windows.Forms.Screen]::FromControl($f).WorkingArea
+    $gw=[Math]::Min(848,$screen.Width-36)
+    $gh=[Math]::Min(780,$screen.Height-72)
+    $guide.ClientSize=[Drawing.Size]::new($gw,$gh)
+    $guide.Tag=$false
+    $guide.Add_FormClosing({
+        param($sender,$eventArgs)
+        if(!$sender.Tag -and $eventArgs.CloseReason -ne 'WindowsShutDown'){
+            $eventArgs.Cancel=$true
+        }
+    })
+    $head=Part $guide Panel 0 0 $gw 107
+    $head.BackColor=Ink '172F46'
+    $headline=Part $head Label 25 8 ($gw-50) 44 $lines[0] 16 'FFFFFF' $true
+    $headline.UseMnemonic=$false
+    $nav=@()
+    $colors=@('126658','285DA3','965510','674799')
+    $pale=@('E2F6F0','E8F1FF','FFF2D7','F0E9FC')
+    $titles=@('无组件版','可加组件版','注意事项','常见问题')
+    $nw=[int][Math]::Floor(($gw-78)/4)
+    for($i=0;$i -lt 4;$i++){
+        $navBtn=ActionButton $head (24+($nw+10)*$i) 57 $nw 34 $titles[$i] quiet
+        $navBtn.BackColor=Ink $pale[$i]
+        $navBtn.ForeColor=Ink $colors[$i]
+        $navBtn.FlatAppearance.MouseOverBackColor=Ink 'FFFFFF'
+        $nav+=$navBtn
     }
-    $dlg = New-SgLogWindow $content $source
-    try { [void]$dlg.ShowDialog($mainWindow) } finally { $dlg.Dispose() }
+    $bottom=Part $guide Panel 0 ($gh-65) $gw 65
+    $copy=ActionButton $bottom 24 13 119 38 '复制原文' quiet
+    $copy.Add_Click({
+        try{[Windows.Forms.Clipboard]::SetText($original);$this.Text='已复制'}
+        catch{$this.Text='复制失败，重试'}
+    })
+    $dismiss=ActionButton $bottom ($gw-156) 13 132 38 '关闭' primary
+    $dismiss.Add_Click({$guide.Tag=$true;$guide.Close()})
+    $viewport=Part $guide Panel 0 107 $gw ($gh-172)
+    $viewport.BackColor=$guide.BackColor
+    $viewport.AutoScroll=$true
+    $viewport.TabStop=$true
+    $viewport.SuspendLayout()
+    $cw=$gw-48-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+    $tw=$cw-48
+    $y=12
+    $section=-1
+    $flags=[Windows.Forms.TextFormatFlags]'WordBreak,NoPrefix,TextBoxControl'
+    foreach($line in $lines[1..($lines.Length-1)]){
+        if($line -match '^-{8,}$'){
+            if($section -ge 0){$card.Height=$cy+14;$y+=$card.Height+12}
+            $section++
+            $nav[$section].Tag=$y-12
+            $card=Part $viewport Panel 24 $y $cw 2000
+            $stripe=Part $card Panel 0 0 5 1
+            $stripe.Dock='Left'
+            $stripe.BackColor=Ink $colors[$section]
+            $sep=Part $card Label 23 0 $tw 10 $line 9 'DAE3EC'
+            $sep.Font=[Drawing.Font]::new('Consolas',7,[Drawing.GraphicsUnit]::Pixel)
+            $sep.TextAlign='MiddleCenter'
+            $cy=13
+            continue
+        }
+        if(!$line.Length){continue}
+        $pieces=@($line)
+        $bar=$line.IndexOf('/')
+        if($section -eq 3 -and $bar -gt 0){$pieces=@($line.Substring(0,$bar+1),$line.Substring($bar+1))}
+        foreach($piece in $pieces){
+            $size=11.4;$inkColor='2B4156';$strong=$false;$pad=0;$bg='';$gap=10
+            if($piece -match '^(无组件版用户|可加组件版用户|\(#)'){
+                $size=14.3;$inkColor=$colors[$section];$strong=$true
+            }elseif($piece -match '^※|^（注意'){
+                $bg=if($section -eq 0){'FDEBE9'}else{$pale[$section]}
+                $inkColor=if($section -eq 0){'9A2D35'}else{$colors[$section]}
+                $strong=$true;$pad=10
+            }elseif($piece -match '^[①②]|^默认切换'){
+                $strong=$true;$inkColor=$colors[$section]
+            }elseif($piece -match '^不对，你忘了'){
+                $inkColor='955516';$size=10.4
+            }elseif($section -eq 3 -and $piece.EndsWith('/')){
+                $strong=$true;$inkColor=$colors[3];$gap=3
+            }elseif($piece -match '^by春灯笼|^2026\.'){
+                $inkColor='61798D';$size=10;$gap=1
+            }
+            $label=Part $card Label 24 $cy $tw 30 $piece $size $inkColor $strong
+            $label.TextAlign='TopLeft'
+            $label.UseCompatibleTextRendering=$false
+            if($bg){$label.BackColor=Ink $bg;$label.Padding=[Windows.Forms.Padding]::new($pad)}
+            if($piece -match '^by春灯笼|^2026\.'){$label.TextAlign='MiddleRight'}
+            $limit=[Drawing.Size]::new(($tw-2*$pad-8),3000)
+            $extent=[Windows.Forms.TextRenderer]::MeasureText($piece,$label.Font,$limit,$flags)
+            $label.Height=$extent.Height+2*$pad+4
+            $cy+=$label.Height+$gap
+        }
+    }
+    $card.Height=$cy+14
+    $viewport.AutoScrollMinSize=[Drawing.Size]::new(0,($y+$card.Height+14))
+    $viewport.ResumeLayout($true)
+    foreach($navBtn in $nav){
+        $navBtn.Add_Click({
+            $viewport.AutoScrollPosition=[Drawing.Point]::new(0,[int]$this.Tag)
+            [void]$viewport.Focus()
+        })
+    }
+    $guide.Add_Shown({[void]$viewport.Focus()})
+    try{[void]$guide.ShowDialog($f)}finally{$guide.Dispose()}
+}
+$btnPlan.Add_Click({Show-SgGuide})
+$btnLog.Add_Click({
+    $text=$log.Text
+    if(!$text){$path=Join-Path $env:ProgramData 'SGAIInstall\install___MAJOR__.log'
+        if(Test-Path -LiteralPath $path){$text=(Get-Content -LiteralPath $path -Encoding UTF8 -Tail 120) -join [Environment]::NewLine}else{$text='本次还没有安装或修复记录。'}}
+    Show-Details '安装与修复日志' $text
 })
 $script:busy=$false
 function Set-Working([bool]$on){
-    $wasBusy=$script:busy
     $script:busy=$on
-    foreach($c in @($barTop,$top,$tools,$foot,$btnLog,$credit,$repo)){
-        $c.Enabled=!$on
-    }
-    $modCheck.Enabled=!$on -and !$script:modRequest
-    $backHome.Visible=!$on
-    $mainWindow.UseWaitCursor=$on
-    if($on){
-        if(!$wasBusy){
-            $script:previousPage=$script:uiPage
-            Set-ActivityIcon 0xE896
-            $tipEntry.SetToolTip($summary,'')
-            if($script:phase -ne 'running'){
-                $planTitle.Text='维护进度'
-                $stepInfo.Text='正在处理'
-                $summary.Text='请等待操作完成。'
-                $lastLine.Text=''
-                $progress.Value=0
-                $progress.Style='Marquee'
-            }
-        }
-        Set-SgView 3
-        $mainWindow.Refresh()
-    }else{
-        $progress.Style='Continuous'
-        $script:sgProbe=$null
-        Update-EntryButtons
-        if($script:previousPage -eq 0){
-            switch($script:phase){
-                'done' {$planTitle.Text='安装完成';Set-ActivityIcon 0xE73E}
-                'failed' {$planTitle.Text='安装未完成';Set-ActivityIcon 0xE7BA $true}
-                'check' {$planTitle.Text='需要检查';Set-ActivityIcon 0xE7BA $true}
-                'reboot' {$planTitle.Text='需要重启';Set-ActivityIcon 0xE777 $true}
-            }
-            $backHome.Text=switch($script:phase){
-                'done' {'试试打字'}
-                'reboot' {'前往维护与重启'}
-                'failed' {'查看维护选项'}
-                'check' {'查看维护选项'}
-                default {'返回安装向导'}
-            }
-            $summary.Text=switch($script:phase){
-                'done' {'请在常用应用中试打，确认候选和上屏正常。'}
-                'reboot' {'请保存工作并重启 Windows，然后在常用应用中试打。'}
-                'failed' {'请核对日志。如有未撤销的更改，可在维护管理中恢复中断。'}
-                default {'请在日志中查看各项检查结果。'}
-            }
-        }else{Set-SgView $script:previousPage}
-    }
+    foreach($c in @($top,$tools,$trial,$btnRepair,$btnReboot,$btnUndo,$chkAsk,$btnLog,$btnNetwork,$btnRestrict,$btnRemove,$credit,$repo)){if($c){$c.Enabled=!$on}}
+    $f.UseWaitCursor=$on
+    if(!$on){$script:sgProbe=$null;Update-EntryButtons}
 }
-$mainWindow.Add_FormClosing({if($script:busy){$_.Cancel=$true}})
+$f.Add_FormClosing({if($script:busy){$_.Cancel=$true}})
 
 function Get-EntryPaths([switch]$Refresh) {
-    $d=Resolve-DestPath $installPathBox.Text
+    $d=Resolve-DestPath $tbDest.Text
     $root=if($d.ok){$d.dest}else{$DefDest}
     $seen=$script:sgProbe
     if($Refresh -or !$seen){$seen=Get-SgInstallState $root $VER}
-    if($seen.Kind -in 'LegacyRust','RemovalPending' -or !$seen.Version -or !$seen.Dir){return $null}
+    if(!$seen.Version -or !$seen.Dir){return $null}
     try{
         $dest=Get-SgKnownDirectory $seen.Dir
         $dir=Assert-SgPlainPath (Join-Path $dest $seen.Version)
@@ -510,21 +762,12 @@ function Test-SgSignedCore([string]$File,[string]$Version){
     $sig=Get-AuthenticodeSignature -LiteralPath $File -ErrorAction Stop
     return ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match '(?:^|, )CN="?(?:Beijing Sogou Technology Development Co\., Ltd\.|北京搜狗科技发展有限公司)"?(?:,|$)')
 }
-# INSERT_REMOVAL_RETRY
-
-function Get-SgInstallState([string]$Target,[string]$Version,[switch]$PreferHistory) {
-    $state=[pscustomobject]@{Kind='None';Dir=$Target;Version='';Present=@();Reason='未发现搜狗安装记录。'}
+function Get-SgInstallState([string]$Target,[string]$Version) {
+    $state=[pscustomobject]@{Kind='None';Dir=$Target;Version='';Reason='未发现搜狗安装记录。'}
     $ErrorActionPreference='Stop'
     try {
         $dir=Get-SgKnownDirectory $Target
         $state.Dir=$dir
-        $legacy=Get-SgLegacyRust
-        if($legacy){
-            $state.Kind=$legacy.Kind
-            $state.Version=$legacy.Version
-            $state.Reason=$legacy.Reason
-            return $state
-        }
         $versions=@()
         $dirs=@()
         $mod=$false
@@ -575,50 +818,17 @@ function Get-SgInstallState([string]$Target,[string]$Version,[switch]$PreferHist
                 throw '原安装的版本或搜狗数字签名未能核实，请检查安装来源。'
             }
         }
-        # 系统登记优先。只有启动或主动重新检测时，才会用当前用户最近的目录作为重装建议。
-        $default = Join-Path ${env:ProgramFiles(x86)} 'SogouInput'
-        $locations = @($dir,$state.Dir,$default,(Join-Path $env:ProgramFiles 'SogouInput'))
-        $history = @(Get-SgInstallHistory $Version | Sort-Object Time -Descending)
-        if ($PreferHistory -and !$trace -and $dir -eq $default -and
-            ![IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))) {
-            $recent = $history | Where-Object CurrentUser | Select-Object -First 1
-            if ($recent) {
-                $state.Dir = $recent.Directory
-                $locations += $recent.Directory
-            }
-        }
-        # 较早安装的目录也可能有占用文件。只检查已知清单，多个不同目标交给下方冲突检查。
-        foreach ($entry in $history) {
-            if ([IO.File]::Exists((Join-Path $entry.Directory 'SGAI-files.json'))) {
-                $locations += $entry.Directory
-            }
-        }
-        $unfinished = $null
-        foreach($location in $locations | Sort-Object -Unique){
+        foreach($location in @($dir,$state.Dir,(Join-Path $env:ProgramFiles 'SogouInput'),(Join-Path ${env:ProgramFiles(x86)} 'SogouInput'))|Sort-Object -Unique){
             if(![IO.Directory]::Exists($location)){continue}
             [void](Get-SgKnownDirectory $location)
-            $manifest = Assert-SgLocalFile (Join-Path $location 'SGAI-files.json')
-            if ([IO.File]::Exists($manifest)) {
-                if ($trace -or $unfinished) { throw '发现冲突的登记或多份清单，请先核对安装位置。' }
-                $unfinished = Read-SgRemovalRecord $location $Version
-            }
             foreach($folder in Get-ChildItem -LiteralPath $location -Directory){
                 if($folder.Name -notmatch '^\d+\.\d+\.\d+\.\d+$'){continue}
                 [void](Assert-SgPlainPath $folder.FullName)
-                if($unfinished -and $unfinished.Directory -eq $location -and $folder.Name -eq $Version){continue}
                 if([IO.File]::Exists((Join-Path $folder.FullName 'SGTool.exe'))){
                     $state.Dir=$location;$state.Version=$folder.Name
                     throw '发现搜狗程序文件，但登记信息不完整。先核实原安装，避免覆盖其他版本。'
                 }
             }
-        }
-        if ($unfinished) {
-            $state.Kind = 'RemovalPending'
-            $state.Dir = $unfinished.Directory
-            $state.Version = $Version
-            $state.Present = $unfinished.Present
-            $state.Reason = '上次卸载尚未完成。请关闭旧向导，重启后在「维护管理」中继续卸载。'
-            return $state
         }
         foreach($piece in @("$env:SystemRoot\System32\SogouPY.ime","$env:SystemRoot\System32\SogouTSF.ime","$env:SystemRoot\SysWOW64\SogouPY.ime","$env:SystemRoot\SysWOW64\SogouTSF.ime","$env:SystemRoot\System32\IME\SogouPY\SogouImeBroker.exe","$env:USERPROFILE\AppData\LocalLow\SogouPY","$env:USERPROFILE\AppData\LocalLow\SogouPY.users","$env:ProgramData\SogouInput","$env:ProgramData\SGAIAssistant\Browser",'HKCU:\SOFTWARE\SogouInput','HKCU:\SOFTWARE\SogouPY','HKLM:\SYSTEM\CurrentControlSet\Services\SogouSvc','HKLM:\SOFTWARE\Microsoft\CTF\TIP\{E7EA138E-69F8-11D7-A6EA-00065B844310}')){
             if(Test-Path -LiteralPath $piece -ErrorAction SilentlyContinue){$trace=$true;break}
@@ -832,6 +1042,7 @@ function Move-SgOfficialExtras([string]$Target,[string]$Version,[string]$OldVers
     }
     return [pscustomobject]@{Count=$items.Count;Bytes=$bytes;Backup=$base}
 }
+$short=($VER.Split('.')[0..1] -join '.')
 
 $tipEntry.ShowAlways=$true
 $tipEntry.InitialDelay=260
@@ -848,17 +1059,15 @@ function Set-SgHelp($Control,[string]$Text){
 function Set-SgAction($Control,[string]$Why=''){
     if(!$Control){return}
     if(!$script:disabledMap.ContainsKey($Control)){
-        $shade=Part $Control.Parent Button $Control.Left $Control.Top $Control.Width $Control.Height $Control.Text 9 '747E8C'
-        $shade.BackColor=Ink 'F3F5F7';$shade.ForeColor=Ink '71808B'
-        $shade.Kind='disabled';$shade.Cursor=[Windows.Forms.Cursors]::Help
-        $shade.Font=$Control.Font;$shade.Glyph=$Control.Glyph;$shade.Subtitle=$Control.Subtitle;$shade.TabStop=$false
+        $shade=Part $Control.Parent Label $Control.Left $Control.Top $Control.Width $Control.Height $Control.Text 9 '747E8C'
+        $shade.BackColor=Ink 'E1E5EB';$shade.ForeColor=Ink '646D79';if($Control.Region){$shade.Region=$Control.Region.Clone()}
+        $shade.TextAlign='MiddleCenter';$shade.Cursor=[Windows.Forms.Cursors]::Help
         $shade.Visible=$false
         $shade.Add_Click({$status.Text=$this.AccessibleDescription;$tipEntry.Show($this.AccessibleDescription,$this,0,$this.Height,6500)})
         $script:disabledMap[$Control]=$shade
     }
     $shade=$script:disabledMap[$Control]
     $shade.Text=$Control.Text
-    if ($Control -eq $installButton) { $shade.Glyph = '' }
     $tipEntry.SetToolTip($Control,$script:helpMap[$Control])
     $Control.Enabled=![bool]$Why
     $Control.Visible=![bool]$Why
@@ -870,6 +1079,27 @@ function Set-SgAction($Control,[string]$Why=''){
         $Control.AccessibleDescription=$Why
     }else{$Control.AccessibleDescription=$script:helpMap[$Control]}
 }
+$flow=Part $f Panel $left 231 700 108
+$planTitle=Part $flow Label 18 6 410 26 '02   核对安装计划' 10.5 '183649' $true
+$stepInfo=Part $flow Label 435 6 245 26 '等待确认' 9 $accent $true
+$stepInfo.TextAlign='MiddleRight'
+$summary=Part $flow Label 18 33 666 24 '' 9 '354D63'
+$summary.AutoEllipsis=$true
+$progress=Part $flow ProgressBar 18 62 664 6
+$progress.Minimum=0;$progress.Maximum=12
+# 圣诞绿进度条：关掉系统主题后自绘颜色
+try{
+    if(-not ('Xmas.Native' -as [type])){
+        Add-Type -Namespace Xmas -Name Native -MemberDefinition '[DllImport("uxtheme.dll",CharSet=CharSet.Unicode)] public static extern int SetWindowTheme(IntPtr h,string a,string b);[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);'
+    }
+    [void][Xmas.Native]::SetWindowTheme($progress.Handle,' ',' ')
+    [void][Xmas.Native]::SendMessage($progress.Handle,0x410,[IntPtr]0,[IntPtr]0x1E7A4B)
+}catch{}
+$lastLine=Part $flow Label 18 72 664 32 '备份原文件  →  精简程序  →  注册输入法  →  配置联网  →  试打验收' 9 '4C6479'
+$lastLine.AutoEllipsis=$true
+$toolsHint=Part $tools Label 18 49 665 26 '' 8.5 '536B7B'
+$modCheck=ActionButton $f ($left+342) 731 142 31 '检查魔改版更新' quiet
+$modCheck.ForeColor=Ink $accent
 $modApi='https://api.github.com/repos/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition'
 $modLatest='https://github.com/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition/releases/latest'
 $modTimer=[Windows.Forms.Timer]::new()
@@ -888,28 +1118,28 @@ function Get-ModReleaseState($release){
     return 'current'
 }
 function Show-ModResult($kind){
-    $title='检查 R4 更新'
+    $title='检查魔改版更新'
     switch($kind){
         'new' {
-            if([Windows.Forms.MessageBox]::Show($mainWindow,'发现新版本，是否前往 GitHub 查看发布说明？',$title,'YesNo','Information') -eq 'Yes'){
+            if([Windows.Forms.MessageBox]::Show($f,'魔改版有更新了，是否前往 GitHub 查看最新 Release？',$title,'YesNo','Information') -eq 'Yes'){
                 try{Start-Process -FilePath $modLatest -ErrorAction Stop}
-                catch{[void][Windows.Forms.MessageBox]::Show($mainWindow,("浏览器未能打开，请手动访问 "+$modLatest),$title)}
+                catch{[void][Windows.Forms.MessageBox]::Show($f,("浏览器未能打开，请手动访问 "+$modLatest),$title)}
             }
             return
         }
-        'current' {$msg='未发现比 R4 更新的正式版。'}
-        'gone' {$msg='暂时无法访问项目仓库，请稍后重试或查看项目说明。'}
+        'current' {$msg='当前已是最新版本。'}
+        'gone' {$msg='仓库被删了。。。跑路了兄弟跑路了，实在想找最新版可以去b站搜春灯笼，翻到我最老的几个视频就是魔改版的介绍视频，可以在评论区底下疯狂@我，预测未来这一块。'}
         'empty' {$msg='仓库还没有正式发布的版本。'}
         'limit' {$msg='GitHub 暂时限制了访问，请稍后重试。'}
         default {$msg='暂时无法检查更新，请检查网络或稍后重试。'}
     }
-    [void][Windows.Forms.MessageBox]::Show($mainWindow,$msg,$title,'OK','Information')
+    [void][Windows.Forms.MessageBox]::Show($f,$msg,$title,'OK','Information')
 }
 function Stop-ModRequest {
     $modTimer.Stop()
     if($script:modClient){$script:modClient.Dispose();$script:modClient=$null}
     $script:modRequest=$null
-    if(!$modCheck.IsDisposed){$modCheck.Text='检查更新';$modCheck.Enabled=!$script:busy}
+    if(!$modCheck.IsDisposed){$modCheck.Text='检查魔改版更新';$modCheck.Enabled=!$script:busy}
 }
 $modCheck.Add_Click({
     if($script:busy -or $script:modRequest){return}
@@ -955,11 +1185,16 @@ $modTimer.Add_Tick({
     Stop-ModRequest
     Show-ModResult $kind
 })
-$mainWindow.Add_FormClosed({Stop-ModRequest;$modTimer.Dispose()})
+$f.Add_FormClosed({Stop-ModRequest;$modTimer.Dispose()})
+$repo=Part $f LinkLabel ($left+489) 733 198 26 'GitHub 仓库 · 源码与说明  ↗' 9
+$repo.TextAlign='MiddleRight';$repo.LinkColor=Ink $accent;$repo.LinkBehavior='HoverUnderline'
 $repo.Add_LinkClicked({
     try{Start-Process -FilePath 'https://github.com/splanternQAQ/SogouInputMethod_16.11.0.6387_AI_Mod_Ultimate_Lite_Edition' -ErrorAction Stop}
     catch{$status.Text='未能打开浏览器，请检查默认浏览器设置。'}
 })
+$why=Part $f Label ($left+10) 733 330 26 '非官方精简版 · x64 · 圣诞快乐 · 悬停灰键看原因' 8.5 '53677A'
+$btnDetect=ActionButton $top 447 7 108 30 '重新检测' quiet
+$btnRestrict=ActionButton $foot 184 11 164 36 '断网并清理' green
 $script:sgProbe=$null
 $script:runStage=0
 $script:phase='idle'
@@ -967,9 +1202,9 @@ Set-SgHelp $chkPurge '仅用于卸载，默认保留资料。勾选后会再弹�
 Set-SgHelp $btnRemove '卸载当前安装的精简版，保留个人词库和皮肤。官方版或来源待核实时，打开 Windows 已安装的应用。'
 Set-SgHelp $btnPlan '查看安装流程与断网指南。版本差异请看 README。'
 Set-SgHelp $btnDetect '重新检查这台电脑上的搜狗版本、安装位置和可用组件。'
-Set-SgHelp $installPathBox '输入程序目录，自动补齐 SogouInput。请使用专用目录，重装时沿用原位置。'
-Set-SgHelp $browseFolderButton '浏览文件夹。可选其他磁盘，不能选择磁盘根目录或系统目录。'
-Set-SgHelp $installButton '核对本次选择并开始安装。重装会移除未勾选的可选组件，个人词库和皮肤保留。'
+Set-SgHelp $tbDest '输入程序目录，自动补齐 SogouInput。请使用专用目录，重装时沿用原位置。'
+Set-SgHelp $btnBr '浏览文件夹。可选其他磁盘，不能选择磁盘根目录或系统目录。'
+Set-SgHelp $btnGo '核对本次选择并开始安装。重装会移除未勾选的可选组件，个人词库和皮肤保留。'
 $cloudCaveat=if($isV11){'账号皮肤可能持续加载。'}else{'16.11 词库同步尚未确认可用。'}
 Set-SgHelp $chkCloud ('云相关程序沿用系统出站规则，目标地址不限于登录服务。云候选可能发送输入内容。'+$cloudCaveat)
 Set-SgHelp $chkHand '安装离线手写输入，完成后可从这里或开始菜单打开。'
@@ -986,10 +1221,10 @@ Set-SgHelp $btnUndo '仅撤销上次未完成的安装。已完成的安装请�
 Set-SgHelp $chkAsk '在写入前逐项确认程序文件、Windows 输入服务、注册表和联网设置。'
 Set-SgHelp $btnNetwork '从同版安装器补回联网组件，核验后恢复云联网。无需重装或另外下载，目标不限于账号服务。'
 Set-SgHelp $btnRestrict '先确认词库和皮肤已同步。点击查看可释放的空间，确认后阻断搜狗联网、删除联网组件和缓存。'
-Set-SgHelp $btnLog '查看或导出日志，复制 Issue 摘要。没有本次记录时显示历史日志的最后 120 行。'
+Set-SgHelp $btnLog '查看本次运行的详细步骤和错误。没有新日志时显示上次安装记录。'
 Set-SgHelp $btnRepair '修复输入无反应、只能打英文、候选缺失或输入法未挂载。只使用安装器内置文件。'
 Set-SgHelp $btnReboot '保存工作后再确认重启。倒计时 30 秒内可用 shutdown /a 取消。'
-Set-SgHelp $modCheck '仅在点击时访问 GitHub 检查 R4 更新，不自动下载或安装。'
+Set-SgHelp $modCheck '仅在点击时访问 GitHub 检查魔改版更新，不自动下载或安装。'
 Set-SgHelp $repo '打开项目的 GitHub 仓库，查看说明、源码和反馈入口。'
 Set-SgHelp $progress '按实际步骤推进，最后一步是安装自检。'
 function Show-SgStep([string]$Line){
@@ -999,7 +1234,7 @@ function Show-SgStep([string]$Line){
         $script:runStage=$n
         $progress.Value=[math]::Min(11,$n)
         $stepInfo.Text=if($n){"正在执行  $n / 11"}else{'正在准备'}
-        $planTitle.Text='安装进度'
+        $planTitle.Text='02   安装进度'
     }
     if($Line.Trim()){
         $lastLine.Text=$Line.Trim()
@@ -1018,19 +1253,19 @@ function Get-SgPolicyHint {
 }
 $script:policyHint=Get-SgPolicyHint
 if($chkCloud -and $script:policyHint -eq 'Restricted'){$chkCloud.Checked=$false}
-$mainWindow.Add_Activated({
+$f.Add_Activated({
     if(!$script:busy){
         $script:sgProbe=$null
         Update-EntryButtons
     }
 })
 function Update-SgOverview {
-    if(!$summary -or $script:busy -or $script:uiPage -eq 3){return}
+    if(!$summary -or $script:busy){return}
     $names=@('拼音双引擎','设置与皮肤')
     if($chkCloud -and $chkCloud.Checked){$names+='云同步'}
     if($chkHand -and $chkHand.Checked){$names+='手写输入'}
     if($chkOpt -and $chkOpt.Checked){$names+='颜文字与富输入'}
-    $summary.Text="本次安装  $versionLabel    "+($names -join '  ·  ')
+    $summary.Text="本次安装  $short    "+($names -join '  ·  ')
     $tipEntry.SetToolTip($summary,$summary.Text)
     if($script:phase -eq 'idle' -and !$log.TextLength){
         $lastLine.Text=if($script:sgProbe.Kind -eq 'Same' -and $script:policyHint -eq 'Restricted'){'已检测到断网配置。要移除联网组件和缓存，点击「断网并清理」。'}
@@ -1039,30 +1274,88 @@ function Update-SgOverview {
             else{'安装或转换  →  按提示重启  →  试打「你好」。未选择云同步，安装时自动限制联网。'}
     }
 }
-# INSERT_ENTRY_ACTIONS
-function Reset-SgDetection([string]$Candidate) {
-    $script:sgProbe = Get-SgInstallState $Candidate $VER -PreferHistory
-    if ($script:sgProbe.Kind -in 'Same','OtherMod','Official','RemovalPending','None','Trace') {
-        $Candidate = $script:sgProbe.Dir
+function Update-EntryButtons {
+    if($script:busy){return}
+    $d=Resolve-DestPath $tbDest.Text
+    if($d.ok -and (!$script:sgProbe -or ($script:sgProbe.Kind -in 'None','Trace','Ambiguous' -and $d.dest -ne $script:sgProbe.Dir))){$script:sgProbe=Get-SgInstallState $d.dest $VER}
+    $seen=$script:sgProbe
+    $e=Get-EntryPaths
+    $kind=$seen.Kind
+    $seenShort=if($seen.Version){($seen.Version.Split('.')[0..1] -join '.')}else{''}
+    $block=''
+    if(!$d.ok){$block=$d.why}
+    elseif($kind -eq 'OtherMod' -and $seen.Version -notin '11.0.0.4909','16.11.0.6387'){$block='该版本未验证，请先用原版卸载程序卸载。'}
+    elseif($kind -eq 'Ambiguous'){$block=$seen.Reason}
+    elseif($kind -in 'Same','Official','OtherMod' -and $d.dest -ne $seen.Dir){$block='请点击「重新检测」回到已登记的安装位置。'}
+    $stale=if($kind -in 'Same','Trace','None' -and $script:runtimeWarning){$script:runtimeWarning}else{''}
+    if(!$block -and $stale -and $script:phase -eq 'reboot'){$block=$stale}
+    $state.Text=switch($kind){
+        'Official' {"已装官方版  $seenShort"}
+        'Same' {"已装精简版  $seenShort"}
+        'OtherMod' {"已装精简版  $seenShort"}
+        'Ambiguous' {"来源待核实  $seenShort"}
+        'Trace' {'仅检测到历史记录'}
+        default {if($e){"已找到  $short"}else{"尚未安装  $short"}}
     }
-    # 赋值时 TextChanged 也会刷新按钮。位置相同时需要手动刷新。
-    if ($installPathBox.Text -ne $Candidate) { $installPathBox.Text = $Candidate }
-    else { Update-EntryButtons }
+    $btnGo.Text=if($kind -eq 'Official'){"转为 $short 精简版"}elseif($kind -eq 'Same'){'重新安装'}elseif($kind -eq 'OtherMod'){"安装 $short"}else{'开始安装'}
+    $tipEntry.SetToolTip($state,($state.Text+'  '+$seen.Version+[Environment]::NewLine+$seen.Dir+[Environment]::NewLine+$seen.Reason))
+    $need=if($block){$block}elseif(!$e){"需要先安装 $short，或选择已有的 SogouInput 目录。"}else{''}
+    $cloudReason=if($need){$need}elseif(!$e.hasCloud -or ![IO.File]::Exists($e.sg)){'本机尚无登录组件，请先使用同版可加组件安装器点「恢复联网」。'}else{''}
+    $handReason=if($need){$need}elseif(!(Test-Path -LiteralPath $e.hand -PathType Leaf)){'没有安装手写。请勾选「手写输入」并重新安装。'}else{''}
+    $repairWhy=if($kind -eq 'OtherMod'){"当前 $seenShort 的修复文件在同版本安装器内。"}elseif($kind -eq 'Official'){'当前为官方版，请先用上方按钮转为精简版。'}else{$need}
+    Set-SgAction $btnGo $block
+    $entryWhy=if($e){''}else{'尚未找到安装目录。请先安装或点「重新检测」。'}
+    Set-SgAction $btnOpenSet $entryWhy
+    Set-SgAction $btnOpenCloud $entryWhy
+    Set-SgAction $btnHand $entryWhy
+    Set-SgAction $btnDict $entryWhy
+    $testBox.Enabled=!$stale
+    Set-SgAction $localSkin $stale
+    if($stale){
+        $testHint.Text=$stale
+        $testHint.ForeColor=Ink '9A4008'
+    }elseif($script:wasStale){
+        $testHint.Text='在这里和新开的记事本中分别切换搜狗，输入 nihao，按空格选「你好」。'
+        $testHint.ForeColor=Ink '4B6779'
+    }
+    $script:wasStale=[bool]$stale
+    Set-SgAction $btnRestrict $(if($kind -in 'Same','OtherMod' -and $e -and $seen.Version -in '11.0.0.4909','16.11.0.6387'){''}else{'请先确认本机安装的是本项目精简版。'})
+    Set-SgAction $btnRepair $repairWhy
+    Set-SgAction $btnNetwork $(if($kind -eq 'OtherMod'){"请用 $seenShort 可加组件版恢复联网。"}elseif($kind -ne 'Same' -or !$e){'请先安装本版精简版。'}else{''})
+    $purgeTarget=$seen.Version+'|'+$seen.Dir
+    $canPurge=($kind -in 'Same','OtherMod' -and $e -and $seen.Version -in '11.0.0.4909','16.11.0.6387' -and [IO.File]::Exists((Join-Path $seen.Dir 'SGAI-files.json')))
+    if(!$canPurge -or $script:lastPurgeTarget -ne $purgeTarget){$chkPurge.Checked=$false}
+    $script:lastPurgeTarget=$purgeTarget
+    $chkPurge.Enabled=[bool]$canPurge
+    Set-SgAction $btnRemove $(if($kind -in 'Same','Official','OtherMod','Ambiguous'){''}else{'未找到可卸载的搜狗版本。'})
+    $pendingInstall=[IO.File]::Exists((Join-Path (Get-SgStateRoot) 'active.json'))
+    Set-SgAction $btnUndo $(if(!$pendingInstall){'未发现中断的安装。'})
+    Set-SgAction $btnSkins $(if($IsFull){''}else{$entryWhy})
+    $toolsHint.Text=if($block){$block}elseif($kind -eq 'Official'){"已识别官方版。转换时会隔离推广、升级器和已知模型，保留用户数据。"}elseif(!$e){'安装后可打开设置和试打。灰色项目可点击查看启用方法。'}elseif($IsFull -and ($handReason -or $cloudReason)){'云组件可点「恢复联网」补回。添加手写请勾选后重新安装。'}else{'可打开设置检查候选和外观，或在下方直接试打。'}
+    if(!$block -and $kind -eq 'Same' -and $script:policyHint -eq 'Restricted'){$toolsHint.Text='已阻止搜狗联网。点「恢复联网」补回云组件，再点「登录云同步」。'
+        if(!$IsFull){$toolsHint.Text='已阻止搜狗联网。可导入 .ssf，恢复联网请使用同版可加组件安装器。'} }
+    elseif(!$block -and $kind -eq 'Same' -and $script:policyHint -eq 'Cloud'){$toolsHint.Text='已检测到云联网配置。登录、核对词库并下载皮肤后，请关闭设置并点「断网并清理」。'}
+    if(!$block -and $kind -eq 'OtherMod'){$toolsHint.Text="当前 $seenShort 精简版。设置和卸载针对当前版本，换装 $short 后请重启。"}
+    $tipEntry.SetToolTip($toolsHint,$toolsHint.Text)
+    if($block){$status.Text=$block;$tipEntry.SetToolTip($status,$block)}
+    elseif($script:phase -eq 'idle' -and !$log.TextLength){$status.Text=if($kind -eq 'Same'){'打字异常时，请点「一键修复」。修复只使用本安装器内置文件。'}else{'首次使用请点上方安装按钮。若安装失败，点「查看日志」核对步骤和文件路径。'}}
+    if($stale -and $kind -eq 'Same'){$toolsHint.Text='请先重启电脑再试打或修复。仍可查看日志或断网并清理。';$tipEntry.SetToolTip($toolsHint,$toolsHint.Text)}
+    Update-SgOverview
 }
 $btnDetect.Add_Click({
     Update-SgRuntimeNotice
+    $tbDest.Text=Find-ExistingSogouDir
+    $script:sgProbe=$null
     $script:policyHint=Get-SgPolicyHint
-    Reset-SgDetection (Find-ExistingSogouDir)
-    if($script:sgProbe -and !$script:wasStale -and $installButton.Enabled){
-        $installNote.Text='检测完成。'+$script:sgProbe.Reason
-        $tipEntry.SetToolTip($installNote,$installNote.Text)
-    }
+    Update-EntryButtons
+    Update-Plan
+    if($script:sgProbe -and !$script:wasStale){$status.Text=$script:sgProbe.Version+'  '+$script:sgProbe.Reason}
 })
-$installPathBox.Add_TextChanged({Update-EntryButtons})
+$tbDest.Add_TextChanged({Update-EntryButtons})
 if($chkCloud){$chkCloud.Add_CheckedChanged({Update-EntryButtons})}
 if($btnHand){$btnHand.Add_Click({
     try{$e=Get-EntryPaths -Refresh;Start-SgEntry $e $e.hand ''}
-    catch{[void][Windows.Forms.MessageBox]::Show($mainWindow,$_.Exception.Message,'打开手写','OK','Warning')}
+    catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'打开手写','OK','Warning')}
 })}
 function Use-LocalSkin([string]$Path){
     $entry=Get-EntryPaths -Refresh
@@ -1087,7 +1380,7 @@ $btnSkins.Add_Click({
         return
     }
     $pick=[Windows.Forms.OpenFileDialog]::new();$pick.Filter='搜狗皮肤 (*.ssf)|*.ssf'
-    try{if($pick.ShowDialog($mainWindow) -eq 'OK'){Use-LocalSkin $pick.FileName}}catch{$status.Text=$_.Exception.Message}finally{$pick.Dispose()}
+    try{if($pick.ShowDialog($f) -eq 'OK'){Use-LocalSkin $pick.FileName}}catch{$status.Text=$_.Exception.Message}finally{$pick.Dispose()}
 })
 function Test-SogouCloudFiles($entry){
     if(!$entry -or !$entry.hasCloud){return $false}
@@ -1120,7 +1413,7 @@ function Clear-SgSetupTemp([string]$Path) {
     while($folders.Count){[IO.Directory]::Delete((Assert-SgPlainPath ($folders.Pop())),$false)}
 }
 function Invoke-SgNetworkWorker {
-    param($Work,[string]$Target,[string]$VER,[bool]$Online,[string]$exePath,[string]$Root)
+    param($Work,[string]$Target,[string]$VER,[bool]$Online,[string]$exePath,[bool]$Embedded,[string]$Root)
     $ErrorActionPreference='Stop'
     function Stage([int]$pct,[string]$label){
         $Work.Stage=[pscustomobject]@{Value=$pct;Text=$label}
@@ -1148,14 +1441,14 @@ function Invoke-SgNetworkWorker {
         if($Online){
             if(!$Work.CanRestore){throw '请用同版可加组件版恢复联网。'}
             Stage 12 '正在解包，补回云组件'
-            if (!$Root -or ![IO.Directory]::Exists($Root)){
+            if($Embedded -and (!$Root -or ![IO.Directory]::Exists($Root))){
                 $temp=Join-Path $env:TEMP ('SogouAI__MAJOR___pkg_'+[guid]::NewGuid().ToString('N'))
                 $Work.Temp=$temp
                 $Root=Extract-Payload $temp (!$Online)
                 if($Root -ne (Join-Path $temp 'pkg')){throw '解包未生成预期目录。'}
                 $Work.Root=$Root
             }
-            if($VER -eq '16.11.0.6387' -and ![IO.File]::Exists((Join-Path $Root 'CEFRuntime\libcef.dll'))){
+            if($Embedded -and $VER -eq '16.11.0.6387' -and ![IO.File]::Exists((Join-Path $Root 'CEFRuntime\libcef.dll'))){
                 $prior=[IO.Path]::GetDirectoryName($Root)
                 $Root=Extract-Payload -SkipCef $false
                 $Work.Root=$Root
@@ -1244,7 +1537,7 @@ function Start-SgNetworkJob([bool]$Online){
     $pipe=$null
     try{
         Set-Working $true
-        $planTitle.Text="$caption"
+        $planTitle.Text="02   $caption"
         $stepInfo.Text='正在准备'
         $progress.Value=0;$progress.Maximum=100;$progress.Style='Marquee'
         $summary.Text='操作期间可移动窗口，请等待检查完成。'
@@ -1252,10 +1545,10 @@ function Start-SgNetworkJob([bool]$Online){
         $work=[hashtable]::Synchronized(@{Online=$Online;Label=$caption;Verified=$false;Partial=$false;CanRestore=($IsFull -and $VER -eq $entry.version)})
         $pipe=[PowerShell]::Create()
         $code=''
-        foreach($name in 'Assert-SgLocalFile','Get-SgStateRoot','Get-SgLegacyRust','Assert-SgPlainPath','Get-SgKnownDirectory','Test-SgSignedCore','Get-SgDigest','Get-SgRemovalIdentity','Get-SgInstallHistory','Read-SgRemovalRecord','Get-SgInstallState','Get-SgFileDigest','Read-SgPackageBlock','Get-SgPackageLayout','Read-Blob','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
+        foreach($name in 'Assert-SgLocalFile','Assert-SgPlainPath','Get-SgKnownDirectory','Test-SgSignedCore','Get-SgInstallState','Get-SgFileDigest','Read-Blob','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
             $code+='function '+$name+' {'+[Environment]::NewLine+(Get-Command $name -CommandType Function -ErrorAction Stop).Definition+[Environment]::NewLine+'}'+[Environment]::NewLine
         }
-        [void]$pipe.AddScript($code).AddStatement().AddCommand('Invoke-SgNetworkWorker').AddArgument($work).AddArgument($entry.dest).AddArgument($entry.version).AddArgument($Online).AddArgument($exePath).AddArgument($script:Root)
+        [void]$pipe.AddScript($code).AddStatement().AddCommand('Invoke-SgNetworkWorker').AddArgument($work).AddArgument($entry.dest).AddArgument($entry.version).AddArgument($Online).AddArgument($exePath).AddArgument($Embedded).AddArgument($script:Root)
         $future=$pipe.BeginInvoke()
         $script:netJob=@{Pipe=$pipe;Future=$future;Work=$work}
         $script:netTimer.Start()
@@ -1278,10 +1571,10 @@ function Update-SgNetworkJob {
     if($w.Prompt -and !$w.Asked -and !$job.Future.IsCompleted){
         $w.Asked=$true
         $script:netTimer.Stop()
-        $mainWindow.UseWaitCursor=$false
+        $f.UseWaitCursor=$false
         $progress.Style='Continuous';$progress.Value=10
-        try{$w.Answer=[string][Windows.Forms.MessageBox]::Show($mainWindow,$w.Prompt,$w.Label,'YesNo','Question','Button2')}
-        finally{if(!$w.Answer){$w.Answer='No'};$mainWindow.UseWaitCursor=$true;$progress.Style='Marquee';$script:netTimer.Start()}
+        try{$w.Answer=[string][Windows.Forms.MessageBox]::Show($f,$w.Prompt,$w.Label,'YesNo','Question','Button2')}
+        finally{if(!$w.Answer){$w.Answer='No'};$f.UseWaitCursor=$true;$progress.Style='Marquee';$script:netTimer.Start()}
     }
     if(!$job.Future.IsCompleted){return}
     $script:netTimer.Stop()
@@ -1300,8 +1593,8 @@ function Update-SgNetworkJob {
         $stepInfo.Text=if($w.Cancelled){'已取消'}elseif($w.Error -or !$w.Verified){'未完成'}elseif($w.Partial){'部分完成 · 查看日志'}else{'完成 100%'}
         $lastLine.Text=$msg;$status.Text=$msg;$summary.Text='具体操作条目和结果请点「查看日志」。'
         $tipEntry.SetToolTip($status,$msg);$tipEntry.SetToolTip($lastLine,$msg)
-        $planTitle.Text="$($w.Label)"
-        if($w.Error -or $w.Partial){[void][Windows.Forms.MessageBox]::Show($mainWindow,($msg+[Environment]::NewLine+$w.Failure),$w.Label,'OK','Warning')}
+        $planTitle.Text="02   $($w.Label)"
+        if($w.Error -or $w.Partial){[void][Windows.Forms.MessageBox]::Show($f,($msg+[Environment]::NewLine+$w.Failure),$w.Label,'OK','Warning')}
     }
 }
 $script:netJob=$null
@@ -1311,9 +1604,9 @@ $script:netTimer.Add_Tick({Update-SgNetworkJob})
 if($btnNetwork){$btnNetwork.Add_Click({Start-SgNetworkJob $true})}
 $btnRestrict.Add_Click({Start-SgNetworkJob $false})
 function Get-SetupRoot([bool]$IncludeCef=$false) {
-    if (!$script:Root -or !(Test-Path -LiteralPath $script:Root)){
+    if($Embedded -and (!$script:Root -or !(Test-Path -LiteralPath $script:Root))){
         $script:Root=Extract-Payload -SkipCef (!$IncludeCef)
-    }elseif($IncludeCef -and $VER -eq '16.11.0.6387' -and ![IO.File]::Exists((Join-Path $script:Root 'CEFRuntime\libcef.dll'))){
+    }elseif($Embedded -and $IncludeCef -and $VER -eq '16.11.0.6387' -and ![IO.File]::Exists((Join-Path $script:Root 'CEFRuntime\libcef.dll'))){
         $prior=[IO.Path]::GetDirectoryName($script:Root)
         $script:Root=Extract-Payload -SkipCef $false
         try{Clear-SgSetupTemp $prior}catch{Write-Warning $_.Exception.Message}
@@ -1323,10 +1616,10 @@ function Get-SetupRoot([bool]$IncludeCef=$false) {
 }
 $btnRepair.Add_Click({
     if($script:busy){return}
-    $d=Resolve-DestPath $installPathBox.Text
+    $d=Resolve-DestPath $tbDest.Text
     if(!$d.ok){$status.Text=$d.why;return}
     if(!(Test-Path -LiteralPath (Join-Path $d.dest $VER))){$status.Text='未找到 __LABEL__，请选择原安装位置或先点击「开始安装」。';return}
-    if([Windows.Forms.MessageBox]::Show($mainWindow,("核对并恢复 __LABEL__ 核心文件、系统输入服务和简体中文键盘。"+[Environment]::NewLine+$d.dest+[Environment]::NewLine+[Environment]::NewLine+$(if($isV11){'使用内置文件。保留个人词库和组件。继续吗？'}else{'使用内置文件。两份 SogouPY.ime 使用内置原生菜单版，原厂签名失效。保留个人词库和组件。修复后请重启。继续吗？'})),'一键修复','YesNo','Question') -ne 'Yes'){return}
+    if([Windows.Forms.MessageBox]::Show($f,("核对并恢复 __LABEL__ 核心文件、系统输入服务和简体中文键盘。"+[Environment]::NewLine+$d.dest+[Environment]::NewLine+[Environment]::NewLine+$(if($isV11){'使用内置文件。保留个人词库和组件。继续吗？'}else{'使用内置文件。两份 SogouPY.ime 使用内置原生菜单版，原厂签名失效。保留个人词库和组件。修复后请重启。继续吗？'})),'一键修复','YesNo','Question') -ne 'Yes'){return}
     Set-Working $true
     $okRepair=$false
     try {
@@ -1344,16 +1637,16 @@ $btnRepair.Add_Click({
         else{Log $script:runtimeWarning}
     }catch{
         Log ('修复未完成　'+$_.Exception.Message)
-        [void][Windows.Forms.MessageBox]::Show($mainWindow,$_.Exception.Message,'修复未完成','OK','Warning')
+        [void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'修复未完成','OK','Warning')
     }finally{Set-Working $false;Update-EntryButtons}
     $lastLine.Text='修复条目与处理结果请点「查看日志」。'
 })
-Reset-SgDetection $DefDest
+Update-EntryButtons
 
 $btnOpenSet.Add_Click({
     if($script:busy){return}
     try{Set-Working $true;Show-SgCurrentSettings}
-    catch{[void][Windows.Forms.MessageBox]::Show($mainWindow,$_.Exception.Message,'打开设置页失败','OK','Warning')}
+    catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'打开设置页失败','OK','Warning')}
     finally{Set-Working $false}
 })
 if($btnOpenCloud){
@@ -1364,7 +1657,7 @@ if($btnOpenCloud){
                 throw ('请先用 '+$e.version+' 可加组件版点击「恢复联网」。')
             }
             Start-SgEntry $e $e.sg '-page=personcenter -click -from=statusmenu -login=0 -logonfrom 4'}
-        catch{[void][Windows.Forms.MessageBox]::Show($mainWindow,$_.Exception.Message,'登录云同步','OK','Warning')}
+        catch{[void][Windows.Forms.MessageBox]::Show($f,$_.Exception.Message,'登录云同步','OK','Warning')}
     })
 }
 
@@ -1391,16 +1684,23 @@ function Log($t) {
 }
 
 # ---- 计划文本（界面实时更新）----
+function Get-PlanText([string]$raw) {
+ return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('77u/5pCc54uX6L6T5YWl5rOVQUnprZTmlLnnsr7nroDniYjlronoo4Xor7TmmI7vvJoNCi0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0NCuaXoOe7hOS7tueJiOeUqOaItw0KDQrigLvlhYjkv53lrZjkuIDkuIvlvZPliY3nmoTlt6XkvZzov5vluqbvvIznhLblkI7miormkJzni5flrpjmlrnljbjovb3lubbkuJTph43lkK/ov4flkI7lho3lvIDlp4vlronoo4XvvIjmnoHlhbbmnoHlhbbmnInlv4XopoHvvIkNCueEtuWQjuOAguOAguOAgueEtuWQjuWwsee7k+adn+S6hu+8jOaXoOe7hOS7tueJiOebtOaOpeW8gOWni+eUqOWwseWlveS6hvCfmIrihpPkuIvpnaLmmK/mg7PopoHkupHkuIrnmoTor43lupPlkoznmq7ogqTnmoTlj6/liqDnu4Tku7bniYjnlKjmiLfpnIDopoHnmoTjgIINCg0K5LiN5a+577yM5L2g5b+Y5LqG57uZ5oiR54K5c3RhcuS6hu+8jOW/q+WOu2dpdGh1YuS4iuW4ruW/meeCuXN0YXLirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZDirZANCi0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0NCuWPr+WKoOe7hOS7tueJiOeUqOaItw0KDQrigLvku47mkJzni5fpgqPph4zojrflj5boh6rlt7HnmoTor43lupPlkoznmq7ogqQNCg0KKuaDs+imgeS4jeeisOWumOaWuemAlOW+hOWwseaLv+WIsOS6keacjeWKoeS4iueahOivjeW6k+WSjOearuiCpOaYr+S4jeWPr+iDveeahO+8jOi/memHjOWIhuS4uuS4pOS4quaDheWGte+8mg0KDQrikaDmiJHku6XliY3noa7lrp7lnKjmnKzmnLrkuIrkuIvov4fmkJzni5flrpjmlrnvvIzkuI3ku4XlnKjmnKzlnLDnlZnkuIvkuobor43lupPvvIzkuZ/kuIvovb3kuoblpb3lh6DkuKrnmq7ogqTvvIzmsqHmnInnurDmvI8NCg0K5Y246L295a6Y54mI77yI6K6w5b6X5L+d55WZ6Ieq5bex55qE5pWw5o2u77yM5LiN6KaB54K55riF6Zmk5pWw5o2u77yJ5bm25LiU6YeN5ZCv5ZCO5YaN5byA5aeL5a6J6KOF77ya55u05o6l54K55a6J6KOF77yM5a6J6KOF5aW95ZCO5L2g5YaN54K5W+mZkOWItuiBlOe9kV3vvIzohJrmnKzkvJroh6rliqjkuIrpmLLngavlopnpmZDliLboh6rliqjmm7TmlrDlkozoh6rlt7HlkI7lj7DkuIvovb3kubHkuIPlhavns5/nmoTkuJzopb/jgILvvIjlhbblrp7mnIDlkI7pg73mmK/nprvnur/niYjvvIzlsLHnnIvkvaDopoHkuI3opoHor43lupPlkoznmq7ogqTkuobvvIkNCg0K4pGh5oiR5piv55yL5Yiw6L+Z5Liq6a2U5pS554mI5rKh5bm/5ZGK5omN5oOz552A5LiL5Zue5p2l55qE77yM5pys5py65LuO5pyq5pyJ5oiR55qE55qu6IKk5ZKM6K+N5bqTDQoNCuebtOaOpeWuieijhemtlOaUueeJiOS5n+ayoemXrumimO+8jOS9huaYr+mcgOimgeS9oOWFiOeCueWHu+S6keacjeWKoei/m+ihjOWuieijhe+8jOW5tuS4lOWuieijheWlveWQjui/mOW+l+WFiOetieWQjOatpe+8iOWFtuWunui/meS4gOWwj+auteaXtumXtOWumOeJiOaQnOeLl+WwseS8muW8gOWni+S5seS4i+S4nOilv+S6hu+8jOS9huaYr+mtlOaUueeJiOeahOWuieijheWZqOS8mumZkOWItu+8iQ0K562J5Yiw6K+N5bqT5ZCM5q2l5a6M5oiQ5ZKM5L2g5LiL6L295aW95LqR56uv55qE55qu6IKk77yM5L2g5YaN54K55Ye7W+mZkOWItuiBlOe9kV3vvIzov5nmoLflsLHlvbvlupXmiormkJzni5fkuIvovb3lkozmm7TmlrDlsIHmrbvkuobjgIINCi0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0NCu+8iOazqOaEj+KYou+4j++8muS6keerr+earuiCpOacieS6m+aXtuWAmeWKoOi9veS4jeWHuuadpeaXoOmdnuS4pOenjeWPr+iDve+8muimgeS5iOWumOaWuee9keermWh0dHBzOi8vcGlueWluLnNvZ291LmNvbS9za2lucy/pobXpnaLlnY/kuobvvIzopoHkuYjmnKzlnLDpmLLngavlopnpmLvmraLkuobjgILlkI7pnaLkuIDnp43mg4XlhrXprZTmlLnniYjnmoTlronoo4Xlmajlj6/ku6XmgaLlpI3ogZTnvZHvvIkNCg0K6buY6K6k5YiH5o2i6L6T5YWl5rOV55qE5b+r5o236ZSu5pivV0lOK+epuuagvO+8jOW9k+eEtuS9oOWPr+S7peWcqOi+k+WFpeazleiuvue9rumHjOS7peWPiuezu+e7n+eahOi+k+WFpeazleiuvue9rumHjOiHquihjOabtOaUueOAgg0KLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLQ0KKCNgT+KAsinlt7Lnn6XnmoTlj6/og73lh7rnjrDnmoTpl67popjvvJoNCg0K5paH5Lu26KKr5Y2g55SoL+i/meenjeaDheWGteW+l+WNuOi9veWumOeJiOWGjemHjeWQr+WGjeWuieijhe+8jOi+k+WFpeazleWunumZheaYr+azqOWFpeS9oOiDveaJk+Wtl+eahOavj+S4queql+WPo+adpeaYvuekuuWAmemAieagj+eahCrmiYDku6XkvaDkuI3ljbjovb3kuI3ph43lkK/vvIzms6jlhaXlsLHkvJrmrovnlZnvvIzogIzkuJTlkK/nlKjmlrDnmoTms6jlhaXkuZ/mmK/ku6Xlho3mrKHnmbvlvZXkuLrliY3mj5DnmoTjgILph43lkK/op6PljYPmhIF+DQoNCuWboOS4uueUqOaIt+WQjeiiq+ezu+e7n+e8qeWGmeS6hu+8jOWvvOiHtOWuieijheWZqOayoeazleWuieijheWIsOato+ehrueahOS9jee9ri/ov5nkuKrlupTor6Xlt7Lnu4/ooqvkv67lpI3kuobvvIzkvYbmmK/op6blj5Hljp/lm6DmnInngrnmgKrvvIzluIzmnJvkvaDkuI3opoHpgYfliLANCg0K57uG6IOe6K+N5bqT5rKh5rOV5a+85YWlL+W3suS/ruWkje+8jOeOsOWcqOWPjOWHu3NjZWzmlofku7blupTor6Xpg73kvJrlvLnnqpfnhLblkI7nm7TmjqXngrnmmK/lsLHooYzkuobjgIINCg0K5omT5a2X5Y+q5pyJ6Iux5paH77yM5rKh5rOV5YiH5Lit5paHL+i/meS4quinpuWPkeadoeS7tuS5n+W+iOivoeW8gu+8jOmaj+acuuS8muWNoeWHuuadpe+8jOWlveWcqOS9oOWPquimgeWkmuWIh+WHoOasoei+k+WFpeazleWwseWkp+amgueOh+iDveino+WGs+OAgg0KDQrmiZPmuLjmiI/mg7PmiZPlrZflj5HnjrDovpPlhaXms5XlnKjpl6rng4HvvIznnIvotbfmnaXkuIDljaHkuIDljaHnmoQv6Z2e5bi457uP5YW455qE6L6T5YWl5rOV5YCZ6YCJ5qCP6Lef5ri45oiP56qX5Y+j5oqi572u6aG26Zeu6aKY77yM5peg6K665paw6ICB5ri45oiP6YO95pyJ5Y+v6IO96Kem5Y+R77yMTUPnmoTor53kvaDlj6/ku6XkuIvkuIDkuKrovpPlhaXms5Xkv67lpI3vvIzkuIDpg6jliIbmg4XlhrXkuIvlj6/ku6XpgJrov4forqnlhajlsY/nmoTmuLjmiI/lj5jmiJDnqpflj6PljJbop6PlhrPvvIzkvYbmmK/op6PlhrPkuI3kuobpgqPlsLHnnJ/msqHlip7ms5XkuobvvIzov5nkuKrmmK/ovpPlhaXms5XlkozmuLjmiI/nmoTpgILphY3pl67popjjgIINCg0K55qu6IKk55qE5ZCE56eN6ZSZ6K+v5Yqg6L29L+WcqOehruS/neearuiCpOaWh+S7tuWujOaVtOaXtui/mOWPkeeUn+i/meenjeaDheWGteeahOivneWwseW7uuiurumHjeijhei+k+WFpeazleacrOS9k+S6hu+8jOWQjOagt+W7uuiuruWNuOi9veW5suWHgOWFiO+8jOaIkeS7peWJjeinpuWPkei/h++8jOS9huaYr+S4uuS6huaQnumtlOaUueeJiOWkmuasoeWNuOi9vSvph43lkK/lsLHmsqHlho3lh7rnjrDov4fkuobjgIINCg0KYnnmmKXnga/nrLwNCjIwMjYuMTIuMjgNCg0KDQoNCg0KDQoNCg==')).TrimStart([char]0xFEFF)
+}
+function Update-Plan { $txPlan.Text = Get-PlanText $tbDest.Text;Update-SgOverview }
+
+# ---- 关键步骤确认 ----
 function Confirm-Step([string]$title, [string]$text) {
     if (-not $chkAsk.Checked) { return $true }
     $r = [System.Windows.Forms.MessageBox]::Show($text, $title, 'YesNo', 'Warning')
     return ($r -eq 'Yes')
 }
 
+$tbDest.Add_TextChanged({ Update-Plan })
 foreach ($c in @($chkCloud, $chkOpt, $chkHand)) {
-    if ($c) { $c.Add_CheckedChanged({ Update-SgOverview }) }
+    if ($c) { $c.Add_CheckedChanged({ Update-Plan }) }
 }
-Update-SgOverview
+Update-Plan
 
 function Get-SgRemoveScript([string]$Root,[string]$Version){
     if($Version -notin '11.0.0.4909','16.11.0.6387'){throw '未支持该版本，请核对安装器。'}
@@ -1414,59 +1714,40 @@ function Assert-SgRemoveTarget([string]$Dir,[string]$Version){
     if(!$reg.InstallLocation -or $reg.InstallLocation.TrimEnd('\') -ne $Dir -or $reg.UninstallString -notmatch '\\uninstall\.ps1"?$'){throw '找不到匹配的精简版卸载记录，已停止。'}
 }
 function Confirm-SgRemoval([string]$Version,[string]$Dir,[bool]$Purge) {
-    $dlg=New-SgRemovalDialog $Version $Dir $Purge
+    $dlg=New-Object Windows.Forms.Form
     try{
-        return ($dlg.ShowDialog($mainWindow) -eq 'Yes')
+        $dlg.Text=if($Purge){'确认卸载并删除数据'}else{'确认卸载'}
+        $dlg.FormBorderStyle='FixedDialog'
+        $dlg.StartPosition='CenterParent'
+        $dlg.ShowInTaskbar=$false
+        $dlg.MaximizeBox=$false
+        $dlg.MinimizeBox=$false
+        $dlg.AutoScaleMode='None'
+        $dlg.BackColor=[Drawing.Color]::White
+        $dlg.ClientSize=[Drawing.Size]::new(516,280)
+        $tone=if($Purge){'B3142C'}else{'193246'}
+        [void](Part $dlg Label 22 14 475 32 "本机现在安装的版本是：$Version" 12 $tone $true)
+        $location=Part $dlg Label 22 46 473 27 $Dir 9.5 '566678'
+        $location.AutoEllipsis=$true
+        if($Purge){
+            $warning='本次卸载将会完全卸载搜狗输入法以及相关的任何数据，你确定吗？'
+            $detail='将删除当前用户的本地词库、设置、皮肤和缓存，以及本输入法的共享资料。历史皮肤备份将保留。此操作不可撤销。其他用户的个人目录、外部自存文件和云端数据不受影响。'
+        }else{
+            $warning='你确定要卸载吗？本次卸载不会删除个人本地词库和默认皮肤文件夹下的皮肤。'
+            $detail='将关闭搜狗、移除本版程序、输入法登记和本项目的网络规则。请先保存工作，卸载后重启电脑。'
+        }
+        [void](Part $dlg Label 22 78 472 60 $warning 11 $tone $true)
+        [void](Part $dlg Label 22 140 472 74 $detail 10 $tone)
+        $no=ActionButton $dlg 232 224 100 38 '取消'
+        $yes=ActionButton $dlg 342 224 152 38 $(if($Purge){'确认卸载并删除'}else{'确认卸载'}) danger
+        $no.DialogResult='Cancel'
+        $yes.DialogResult='Yes'
+        $dlg.CancelButton=$no
+        $dlg.AcceptButton=$no
+        $dlg.ActiveControl=$no
+        return ($dlg.ShowDialog($f) -eq 'Yes')
     }finally{$dlg.Dispose()}
 }
-# 此入口与完整卸载互斥，既不会使用之前的清除选项，也不会重新运行卸载脚本。
-function Format-SgPendingMessage($Paths) {
-    $sample = @($Paths | Select-Object -First 3 | ForEach-Object { [IO.Path]::GetFileName($_) }) -join '、'
-    if (!$sample) { return '卸载清单仍需核对。请重新打开同版向导，选择「继续卸载」。' }
-    return "还有 $(@($Paths).Count) 个文件被占用或无法核对（$sample）。请关闭向导，重启后在「维护管理」中继续卸载。"
-}
-
-function Invoke-SgRemovalRetry($Current) {
-    $ErrorActionPreference = 'Stop'
-    $record = Read-SgRemovalRecord $Current.Dir $VER
-    if (!$record) { throw '卸载清单已变化，请重新检测。' }
-    $plan = Get-SgRetryPlan $record
-    $preview = $plan.Preview
-    $paths = @($preview.Ready) + @($preview.Busy)
-    foreach ($path in $paths) { Log "待核对  $path" }
-    foreach ($path in $preview.Changed) { Log "已变化，保留  $path" }
-    $prompt = @(
-        "将尝试移除 $($paths.Count) 个文件。全部处理后才移除清单。"
-        ''
-        @($paths | Select-Object -First 7)
-        if ($paths.Count -gt 7) { '其余条目已列入「查看日志」。' }
-        $record.Path
-        ''
-        "保留已变化的文件（$($preview.Changed.Count) 个）、个人资料和日志。"
-        '继续卸载？'
-    ) -join [Environment]::NewLine
-    if ([Windows.Forms.MessageBox]::Show($mainWindow,$prompt,'继续卸载','YesNo','Warning','Button2') -ne 'Yes') { return }
-
-    Set-Working $true
-    try {
-        $result = Invoke-SgRetryPlan $record $plan
-        $script:phase = 'reboot'
-        if (!$result.Complete) {
-            $message = Format-SgPendingMessage $result.Pending
-            $heading = '卸载尚未完成'
-            $level = 'Warning'
-        } else {
-            $message = "已移除 $($result.Removed) 个残留文件和清单。请重启 Windows 后再安装。"
-            $heading = '卸载清理完成'
-            $level = 'Information'
-        }
-        $script:runtimeWarning = $message
-        Log $message
-        $status.Text = $message
-        [void][Windows.Forms.MessageBox]::Show($mainWindow,$message,$heading,'OK',$level)
-    } finally { Set-Working $false }
-}
-
 function Invoke-SgRemoveInstalled {
     if($script:busy){return}
     $ErrorActionPreference='Stop'
@@ -1475,18 +1756,7 @@ function Invoke-SgRemoveInstalled {
     $message=''
     $title='卸载未完成'
     try{
-        # 支持手动选择原来的自定义目录。确认前重新核对，不能沿用过期的检测结果。
-        $retryRequested = $script:sgProbe.Kind -eq 'RemovalPending'
-        $directory = if ($retryRequested) { $script:sgProbe.Dir } else { Find-ExistingSogouDir }
-        $current = Get-SgInstallState $directory $VER
-        if ($retryRequested -or $current.Kind -eq 'RemovalPending') {
-            if (!$retryRequested -or $current.Kind -ne 'RemovalPending' -or $current.Dir -ne $directory) {
-                throw '卸载目标已变化，请重新检测。'
-            }
-            Invoke-SgRemovalRetry $current
-            return
-        }
-        if($current.Kind -eq 'LegacyRust'){throw $current.Reason}
+        $current=Get-SgInstallState (Find-ExistingSogouDir) $VER
         if($current.Kind -notin 'Same','OtherMod' -or $current.Version -notin '11.0.0.4909','16.11.0.6387'){
             if($current.Kind -in 'Official','Ambiguous','OtherMod'){
                 $status.Text="已请求打开系统卸载页，请选择搜狗输入法 $($current.Version) 并确认卸载。"
@@ -1515,7 +1785,6 @@ function Invoke-SgRemoveInstalled {
         Assert-SgRemoveTarget $target.dest $removeVersion
         $worker=[PowerShell]::Create()
         [void]$worker.AddScript($code).AddParameter('Dest',$target.dest).AddParameter('Quiet',$true).AddParameter('FromWizard',$true)
-        [void]$worker.AddParameter('WorkerBytes',$script:SgCoreImage)
         if($purge){[void]$worker.AddParameter('PurgeData',$true).AddParameter('ConfirmedTarget',$confirmed)}
         $future=$worker.BeginInvoke()
         $cursor=0
@@ -1531,15 +1800,13 @@ function Invoke-SgRemoveInstalled {
                     $progress.Value=[int][Math]::Floor(([int]$Matches[1]-1)*$progress.Maximum/7)
                     $stepInfo.Text=$Matches[1]+' / 7'
                 }
-                if($line -match '失败|被占用|^未移除'){$issues++}
+                if($line -match '失败|被占用|未移除'){$issues++}
                 Log $line
             }
             if(!$done){[Windows.Forms.Application]::DoEvents();Start-Sleep -Milliseconds 80}
         }while(!$done)
-        try {
-            $outputs = $worker.EndInvoke($future)
-            $outcome = $outputs | Where-Object { $null -ne $_.Complete } | Select-Object -Last 1
-        } finally {
+        try{[void]$worker.EndInvoke($future)}
+        finally{
             foreach($note in $worker.Streams.Warning){Log ('提示  '+$note.Message);$issues++}
             foreach($err in $worker.Streams.Error){Log ('错误  '+$err.ToString());$issues++}
         }
@@ -1551,14 +1818,6 @@ function Invoke-SgRemoveInstalled {
         $script:policyHint=Get-SgPolicyHint
         $title=if($issues){'卸载有提示'}else{'卸载完成'}
         $message=$title+'。请点「查看日志」核对具体条目，保存工作后重启电脑并检查默认输入法。'
-        if ($outcome -and $outcome.Kept.Count) {
-            $message = "卸载完成，保留 $($outcome.Kept.Count) 个已修改的文件。请查看日志并重启 Windows。"
-        }
-        if ($after.Kind -eq 'RemovalPending' -or ($outcome -and !$outcome.Complete)) {
-            $title = '卸载尚未完成'
-            $message = Format-SgPendingMessage $outcome.Pending
-            $script:runtimeWarning = $message
-        }
         $progress.Value=$progress.Maximum
     }catch{
         $message='卸载未完成。'+$_.Exception.Message+' 详情请点「查看日志」。'
@@ -1576,14 +1835,14 @@ function Invoke-SgRemoveInstalled {
         $status.Text=$message
         $tipEntry.SetToolTip($lastLine,$message)
         $icon=if($title -eq '卸载完成'){'Information'}else{'Warning'}
-        [void][Windows.Forms.MessageBox]::Show($mainWindow,$message,$title,'OK',$icon)
+        [void][Windows.Forms.MessageBox]::Show($f,$message,$title,'OK',$icon)
     }
 }
 $btnRemove.Add_Click({Invoke-SgRemoveInstalled})
 
 $btnUndo.Add_Click({
     if($script:busy){return}
-    if([Windows.Forms.MessageBox]::Show($mainWindow,'将按相反顺序撤销上次中断的安装。已被其他程序改动的文件会保留。请先关闭搜狗程序，是否继续？','恢复中断的安装','YesNo','Warning','Button2') -ne 'Yes'){return}
+    if([Windows.Forms.MessageBox]::Show($f,'将按相反顺序撤销上次中断的安装。已被其他程序改动的文件会保留。请先关闭搜狗程序，是否继续？','恢复中断的安装','YesNo','Warning','Button2') -ne 'Yes'){return}
     try {
         Set-Working $true
         Resume-SgRollback
@@ -1721,7 +1980,7 @@ function Disable-SgOldStartup([string]$Target,[bool]$HadService){
 }
 function Invoke-SgSelectedInstall {
     if($script:busy){return}
-    $destR = Resolve-DestPath $installPathBox.Text
+    $destR = Resolve-DestPath $tbDest.Text
     if (-not $destR.ok) {
         [System.Windows.Forms.MessageBox]::Show($destR.why, $CN_TITLE, 'OK', 'Error') | Out-Null; return
     }
@@ -1731,8 +1990,8 @@ function Invoke-SgSelectedInstall {
     $chkPurge.Checked=$false
     Update-SgRuntimeNotice
     Update-EntryButtons
-    if(!$installButton.Enabled){[void][Windows.Forms.MessageBox]::Show($mainWindow,$status.Text,'暂时无法安装','OK','Warning');return}
-    Update-SgOverview
+    if(!$btnGo.Enabled){[void][Windows.Forms.MessageBox]::Show($f,$status.Text,'暂时无法安装','OK','Warning');return}
+    Update-Plan
     $label=if($sgBefore.Kind -eq 'Official'){'官方版'}else{'精简版'}
     $prompt=if($sgBefore.Version){"本机已安装搜狗输入法 $($sgBefore.Version)（$label）。是否确定安装 $VER（$edition）？"}else{"是否确定安装搜狗输入法 $VER（$edition）？"}
     $review=$prompt+[Environment]::NewLine+[Environment]::NewLine+$summary.Text+[Environment]::NewLine+$dest+[Environment]::NewLine+[Environment]::NewLine+
@@ -1742,7 +2001,7 @@ function Invoke-SgSelectedInstall {
     else{$review+='将限制已知搜狗程序联网，重装会移除已装的云组件。'+[Environment]::NewLine}
     if($script:sgProbe.Kind -eq 'OtherMod'){$review+="将从 $($script:sgProbe.Version) 换成 $VER。会备份已识别的旧引擎文件，个人词库和皮肤保留。换装后请重启电脑。"+[Environment]::NewLine}
     if($script:sgProbe.Kind -eq 'Official'){$review+="已检测到官方 $($script:sgProbe.Version)，将备份并隔离已知推广、升级及模型文件，再安装 $VER。"+[Environment]::NewLine}
-    if([Windows.Forms.MessageBox]::Show($mainWindow,($review+'已保存工作并确定继续吗？'),'确认本次安装','YesNo','Question','Button2') -ne 'Yes'){return}
+    if([Windows.Forms.MessageBox]::Show($f,($review+'已保存工作并确定继续吗？'),'确认本次安装','YesNo','Question','Button2') -ne 'Yes'){return}
         if (-not (Confirm-Step '第 1 步：复制程序文件' ("即将把程序文件复制到：`n" + $dest + "`n`n· 会更新本体并移除未选择的组件，请使用专用目录`n· 目标目录会被创建`n`n继续吗？"))) { return }
         if (-not (Confirm-Step '第 2 步：写入系统输入法文件' (
 "即将往 Windows 目录里写输入法核心文件：`n" +
@@ -1761,13 +2020,13 @@ function Invoke-SgSelectedInstall {
 "  HKLM\SOFTWARE\Classes\CLSID\{E7EA138E-...}（含 32 位视图）`n" +
 "  HKLM\SOFTWARE\WOW6432Node\SogouInput`n`n" +
 "· 不碰 HKCU 里你个人的输入习惯、皮肤、模糊音设置`n" +
-"· 由 Rust 核心逐项写入注册值，并回读校验`n`n" +
+"· 全部逐项直写并回读校验（不用 .reg 导入，避免被安全软件拦）`n`n" +
 "继续吗？"))) { return }
     $crossVersion=($sgBefore.Version -and $sgBefore.Version -ne $VER)
     $change=$null
     $tx=$null
     $script:runStage=0
-    $planTitle.Text='安装进度'
+    $planTitle.Text='02   安装进度'
     $script:phase='running'
     $script:installStep='安装准备'
     $failureText=''
@@ -1775,7 +2034,7 @@ function Invoke-SgSelectedInstall {
     $stepInfo.Text='正在准备'
     $lastLine.Text='核对内置文件和安装目录'
     Set-Working $true
-    $installButton.Enabled = $false; $installPathBox.Enabled = $false; $browseFolderButton.Enabled = $false
+    $btnGo.Enabled = $false; $tbDest.Enabled = $false; $btnBr.Enabled = $false
     foreach ($c in @($chkCloud, $chkOpt, $chkHand)) { if ($c) { $c.Enabled = $false } }
     $useCloud = ($null -ne $chkCloud -and $chkCloud.Checked)
     $useHand = ($IsFull -and $chkHand -and $chkHand.Checked)
@@ -1784,11 +2043,12 @@ function Invoke-SgSelectedInstall {
     $imeState = 'ok'
     $ErrorActionPreference = 'Stop'
     try {
-        # 在受保护的安装流程里启动核心。校验或启动失败时沿用统一的错误提示和恢复流程。
-        Start-SgCore
-        Log '[0/11] 正在解包内置安装文件…'
-        [void](Get-SetupRoot $useCloud)
-        Log '      解包完成'
+        if ($Embedded) {
+            Log '[0/11] 正在解包内置安装文件…'
+            [void](Get-SetupRoot $useCloud)
+            Log '      解包完成'
+        }
+        $ErrorActionPreference = 'Stop'
         . ([scriptblock]::Create((Read-SgPackageScript $Root 'ime_support.ps1')))
         Assert-SogouImeFiles $Root
         $current=Get-SgInstallState $dest $VER
@@ -2038,29 +2298,29 @@ function Invoke-SgSelectedInstall {
     $stepInfo.Text=switch($script:phase){'failed'{'安装中断'}'reboot'{'等待重启'}'done'{'配置通过 · 请试打'}default{'自检未通过'}}
     $lastLine.Text='具体操作条目和自检结果请点「查看日志」。'
     $script:sgProbe=$null
-    $installPathBox.Enabled=$true; $browseFolderButton.Enabled=$true
+    $tbDest.Enabled=$true; $btnBr.Enabled=$true
     foreach($c in @($chkCloud,$chkOpt,$chkHand)){if($c){$c.Enabled=$true}}
     Set-Working $false
 }
-$installButton.Add_Click({
+$btnGo.Add_Click({
     if($script:busy){return}
     try{Invoke-SgSelectedInstall}
     catch{
         $script:phase='failed';$stepInfo.Text='请查看日志'
         $detail=Format-SgFailure $_ '安装未完成'
         Log $detail
-        [void][Windows.Forms.MessageBox]::Show($mainWindow,$detail,'安装未完成','OK','Warning')
+        [void][Windows.Forms.MessageBox]::Show($f,$detail,'安装未完成','OK','Warning')
     }finally{
         if($script:busy){
-            $installPathBox.Enabled=$true;$browseFolderButton.Enabled=$true
+            $tbDest.Enabled=$true;$btnBr.Enabled=$true
             foreach($c in @($chkCloud,$chkOpt,$chkHand)){if($c){$c.Enabled=$true}}
             Set-Working $false
         }
     }
 })
 
-$mainWindow.Add_FormClosed({
-    if($script:Root){
+$f.Add_FormClosed({
+    if($Embedded -and $script:Root){
         try{
             $tmpDir=Assert-SgPlainPath (Get-SgExpanded (Split-Path -Parent $script:Root))
             $tempParent=Get-SgExpanded $env:TEMP
@@ -2071,14 +2331,10 @@ $mainWindow.Add_FormClosed({
         }
     }
 })
-try{[void]$mainWindow.ShowDialog()}
+try{[void]$f.ShowDialog()}
 finally{
     $script:netTimer.Stop();$script:netTimer.Dispose()
-    try { Stop-SgCore }
-    finally {
-        try { Remove-SgSessionWorker } catch { Write-Warning $_.Exception.Message }
-    }
-    $art.BackgroundImage.Dispose();$tipEntry.Dispose();$log.Dispose()
-    $mainWindow.Dispose()
+    $art.BackgroundImage.Dispose();$artStream.Dispose()
+    $f.Dispose()
     if($script:gate){$script:gate.Dispose()}
 }
