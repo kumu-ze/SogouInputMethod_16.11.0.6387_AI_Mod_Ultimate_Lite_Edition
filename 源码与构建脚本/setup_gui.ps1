@@ -1543,7 +1543,7 @@ function Start-SgNetworkJob([bool]$Online){
         $pipe=[PowerShell]::Create()
         $code=''
         foreach($name in 'Assert-SgLocalFile','Get-SgDigest','Assert-SgPlainPath','Get-SgKnownDirectory','Test-SgSignedCore','Get-SgInstallState','Get-SgFileDigest','Read-Blob',
-            'Invoke-SgExtractor','Remove-SgAttempt','Expand-SgArchive','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
+            'Invoke-SgExtractor','Remove-SgAttempt','Move-SgExtractedPackage','Expand-SgArchive','Extract-Payload','Get-SgExpanded','Clear-SgSetupTemp','Invoke-SgNetworkWorker'){
             $code+='function '+$name+' {'+[Environment]::NewLine+(Get-Command $name -CommandType Function -ErrorAction Stop).Definition+[Environment]::NewLine+'}'+[Environment]::NewLine
         }
         [void]$pipe.AddScript($code).AddStatement().AddCommand('Invoke-SgNetworkWorker').AddArgument($work).AddArgument($entry.dest).AddArgument($entry.version).AddArgument($Online).AddArgument($exePath).AddArgument($Embedded).AddArgument($script:Root)
