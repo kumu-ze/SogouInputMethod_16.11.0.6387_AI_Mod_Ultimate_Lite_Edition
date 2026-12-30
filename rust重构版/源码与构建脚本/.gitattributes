@@ -1,0 +1,12 @@
+# GUI templates are expanded with universal newlines. Payloads retain R4 byte formats.
+setup_gui.ps1 text eol=lf
+embedded_core.ps1 text eol=lf
+removal_retry.ps1 text eol=lf
+pkg_stage_11/*.ps1 text eol=crlf
+pkg_stage_16/*.ps1 text eol=crlf
+shared/cloud_inventory.json text eol=lf
+shared/SgDaily.html text eol=crlf
+shared/*.ps1 text eol=crlf
+shared/cloud_maintenance.ps1 text eol=lf
+ui/*.ps1 text eol=lf
+ui/*.cs text eol=lf
