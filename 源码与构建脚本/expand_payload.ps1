@@ -17,6 +17,28 @@ function Remove-SgAttempt([string]$Directory) {
     [IO.Directory]::Delete($path, $false)
 }
 
+# 解包工具退出后，目录内的文件可能仍被短暂占用。只重试移动，不重新解包。
+function Move-SgExtractedPackage([string]$Source, [string]$Destination) {
+    # 首次立即尝试，后续六次累计等待 2 秒。等待期间路径和目标都可能变化。
+    foreach ($delayMs in 0, 50, 100, 200, 350, 550, 750) {
+        if ($delayMs) { Start-Sleep -Milliseconds $delayMs }
+        $from = Assert-SgLocalFile $Source
+        $to = Assert-SgLocalFile $Destination
+        if ([IO.Directory]::Exists($to) -or [IO.File]::Exists($to)) {
+            throw "解包目标已存在，已保留原内容。$to"
+        }
+        try {
+            [IO.Directory]::Move($from, $to)
+            return
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            # Windows 移动含打开文件的目录时也可能报拒绝访问（5），另两项为共享和锁冲突。
+            if ($cause.HResult -notin 0x80070005, 0x80070020, 0x80070021) { throw }
+        }
+    }
+    throw "解包后移动目录失败，文件可能仍被占用或权限不足，请稍后重试。$($cause.Message)"
+}
+
 function Expand-SgArchive([string]$Archive, [string]$Target, [string]$SevenR, [bool]$SkipCef) {
     $ErrorActionPreference = 'Stop'
     $failures = @()
@@ -58,7 +80,7 @@ function Expand-SgArchive([string]$Archive, [string]$Target, [string]$SevenR, [b
                 $failures += "$name 未生成 pkg 目录"
                 continue
             }
-            [IO.Directory]::Move($source, (Assert-SgLocalFile $pkg))
+            Move-SgExtractedPackage $source $pkg
             return $pkg
         } finally {
             if ($lock) { $lock.Dispose() }
